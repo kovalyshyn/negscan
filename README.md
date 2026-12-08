@@ -51,8 +51,8 @@ No third-party packages are used: only ImageCaptureCore, ImageIO and Accelerate 
 ## Build
 
 ```sh
-git clone <this repository>
-cd negative-scan
+git clone https://github.com/kovalyshyn/negscan.git
+cd negscan
 swift build -c release
 swift test -c release        # optional
 ```
@@ -178,4 +178,4 @@ driver's own corrections (negscan switches all of them off).
 
 ## License
 
-No license has been chosen yet. Until one is added, the code is published for reading only.
+MIT. See [LICENSE](LICENSE).
