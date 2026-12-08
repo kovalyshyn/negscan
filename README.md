@@ -1,0 +1,181 @@
+# negscan
+
+A command-line tool for macOS that scans film negatives on an Epson Perfection V600 and converts
+them to 16-bit positives, ready for editing in Darktable or any other raw-style editor.
+
+It scans the whole film holder in one pass, finds the frames, inverts them, and writes one TIFF
+per frame with shooting data in EXIF.
+
+> **This is an AI-written project.** All code, tests and documentation were written by Claude
+> (Anthropic's AI model) in Claude Code, directed and tested by the owner on his own scanner and
+> film. It is a hobby tool, checked on one machine and one scanner. Read the limitations below
+> before relying on it.
+
+## Why
+
+The usual scanning software scans each frame in a separate pass (about a minute per frame),
+and the common workflow ends in an 8-bit JPEG with clipped highlights. negscan takes a different
+route:
+
+- **One pass per holder.** About 5.5 minutes for the whole holder at 3200 ppi, however many
+  frames it holds, plus a few seconds of processing.
+- **16-bit masters.** The scanner's real 16-bit data is kept end to end; output is 16-bit TIFF.
+- **No clipped tones.** Black and white points are set per frame so that at most 0.01 % of
+  pixels are cut off at either end. The result looks flat on purpose: contrast is your call
+  in the editor.
+- **Reproducible.** The raw holder scan is kept, so frames can be converted again with other
+  settings without rescanning.
+
+It will not make the scanner sharper than its optics allow. The V600 resolves roughly 1500 ppi
+of real detail; negscan applies a mild deconvolution matched to the scanner's blur, which helps
+a little and amplifies grain a little.
+
+## Status
+
+| Film | State |
+|---|---|
+| B&W 35 mm (135) | working |
+| B&W medium format (120) | not implemented yet |
+| Colour negative | not implemented yet |
+
+## Requirements
+
+- macOS 13 or later. Developed and tested on Apple Silicon only.
+- Epson Perfection V600 with its transparency unit, connected by USB.
+- The Epson ICA scanner driver (the "EPSON Scanner" Image Capture module). If the scanner shows
+  up in the macOS Image Capture app, the driver is installed.
+- Xcode or the Xcode command-line tools (Swift 5.9 or later) to build.
+
+No third-party packages are used: only ImageCaptureCore, ImageIO and Accelerate from macOS.
+
+## Build
+
+```sh
+git clone <this repository>
+cd negative-scan
+swift build -c release
+swift test -c release        # optional
+```
+
+The binary is `.build/release/negscan`. To have it on your `PATH`:
+
+```sh
+cp .build/release/negscan ~/.local/bin/negscan
+```
+
+## Use
+
+Quit any other scanning software first (SilverFast, Epson Scan): only one program can hold the
+scanner.
+
+Load the film strips into the 35 mm holder and run:
+
+```sh
+negscan scan --roll 261207-Dynax7-Bergger
+```
+
+After about 5.5 minutes the folder `~/Pictures/scan/261207-Dynax7-Bergger/` contains:
+
+```
+261207-Dynax7-Bergger_01.tif …   positives, 16-bit gray, 3200 ppi
+raw/holder-01.tiff               the raw scan of the whole holder (about 565 MB)
+raw/holder-01.json               what was found in it
+contact-holder-01.html           contact sheet of this holder
+thumbs/                          thumbnails for the contact sheet
+```
+
+Load the next strips and run the same command again: frame numbering continues.
+
+### Options for `scan`
+
+| Option | Meaning |
+|---|---|
+| `--roll NAME` | Roll name; used for the folder and the file names. Required. |
+| `--out DIR` | Where roll folders are created. Default `~/Pictures/scan`. |
+| `--res N` | Scan resolution in ppi, 300–6400. Default 3200. |
+| `--sharpen off\|low\|medium\|high` | Strength of the deconvolution. Default `medium`. |
+| `--start N` | Number of the first frame in this holder, instead of continuing the roll. |
+| `--no-keep-raw` | Delete the raw holder scan after a successful conversion. |
+| `--raw-only` | Scan and keep the raw file, do not convert. |
+| `--film bw135` | Film type. Only `bw135` works today. |
+
+### Converting again
+
+```sh
+negscan convert ~/Pictures/scan/261207-Dynax7-Bergger/raw/holder-01.tiff --sharpen low
+```
+
+This redoes the frames of one holder from its raw scan, without the scanner. Frame numbers and
+EXIF data are kept. It needs the raw file, so it is not available after `--no-keep-raw`.
+
+### Shooting data (EXIF)
+
+Both `scan` and `convert` accept:
+
+```
+--date "2026:12:07 17:00:00"   --iso 320   --fnumber 5.6   --exposure 1/125
+--make "Canon"   --model "Canon P"   --lens "28-105mm"   --focal 50
+```
+
+The values are written into every frame of that holder.
+
+Camera data can be stored once as a profile and reused:
+
+```sh
+negscan camera add canonp50 --make "Canon" --model "Canon P" --focal 50
+negscan camera list
+negscan scan --roll 261207-CanonP-HP5 --camera canonp50 --iso 400 --date "2026-12-07 17:00"
+```
+
+Profiles live in `~/.config/negscan/cameras.json`. Options given on the command line override
+the profile.
+
+### Checking the scanner
+
+```sh
+negscan info
+```
+
+prints what the driver offers: scan area, optical resolution, bit depths, and the state of the
+driver's own corrections (negscan switches all of them off).
+
+## How it works
+
+1. The holder is scanned through the driver's "positive transparency" unit as 16-bit gray. That
+   unit delivers the negative as it is, without inversion or corrections.
+2. The data is converted to linear light (the driver encodes it with gamma 2.2).
+3. Film strips are separated from the black holder; frames are found by the bare-film gaps
+   between them. Blank film and empty windows are skipped.
+4. Each frame is sharpened by Richardson–Lucy deconvolution with a Gaussian blur model.
+5. Density is measured relative to the film base, and the frame's density range is mapped to
+   the output without clipping.
+6. The frame is written as an uncompressed 16-bit TIFF tagged Gray Gamma 2.2.
+
+## Limitations
+
+- Only the Epson Perfection V600 has been tried. Other scanners with an ICA driver may or may
+  not work.
+- Only B&W 35 mm film is supported.
+- Frames are numbered by their position in the holder, not by the numbers printed on the film.
+- An unexposed frame is skipped and does not get a number.
+- If a strip lies skewed in the holder, a sliver of film base or sprocket holes can end up at
+  the frame edge and has to be cropped in the editor.
+- Very thin (underexposed) frames, whose shadows sit almost at film-base level, are the hardest
+  case for frame detection and may be cut short.
+- No dust or scratch removal.
+- Frames are not rotated to their shooting orientation.
+- Command-line messages are in Ukrainian.
+
+## Project layout
+
+| Path | Contents |
+|---|---|
+| `Sources/NegscanCore/` | Processing: frame finding, inversion, sharpening, TIFF, manifest |
+| `Sources/negscan/` | Command line and scanner control |
+| `Tests/NegscanCoreTests/` | Unit tests on synthetic images |
+| `docs/` | Design notes and project state (in Ukrainian) |
+| `spike/probe/` | Throwaway utility used to explore the scanner driver |
+
+## License
+
+No license has been chosen yet. Until one is added, the code is published for reading only.
