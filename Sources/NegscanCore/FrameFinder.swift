@@ -1,0 +1,177 @@
+import Foundation
+
+public struct FilmFormat {
+    /// Frame size along the strip.
+    public let frameLengthMM: Double
+    /// Distance from one frame's start to the next.
+    public let pitchMM: Double
+
+    public static let bw135 = FilmFormat(frameLengthMM: 36, pitchMM: 38)
+}
+
+public struct FoundFrame: Equatable {
+    /// Frame area in full-resolution raw coordinates.
+    public let rect: Rect
+    /// Index of the strip it lies in, counted across the holder.
+    public let strip: Int
+    /// Linear transmittance of bare film base in this strip.
+    public let baseT: Float
+    /// True when the frame is shorter than a full one (cut at a strip end).
+    public let partial: Bool
+}
+
+/// Finds film strips and frames in a downsampled, linear-light scan of the whole holder.
+///
+/// In the raw scan the strips run along y. The holder is black (T ≈ 0), a window with no film
+/// is open light (T ≈ 1), bare film base sits in between, and the image is darker than base.
+public enum FrameFinder {
+    static let holderT: Float = 0.003
+    static let openT: Float = 0.6
+    static let minStripMM = 15.0
+    static let minGapMM = 0.4
+    static let lengthToleranceMM = 1.5
+    static let minPartialMM = 12.0
+    static let sideTrimMM = 0.4
+    static let endTrimMM = 0.15
+
+    private enum Row { case holder, open, gap, image }
+
+    public static func find(in small: FloatImage, factor: Int, ppi: Double, format: FilmFormat) -> [FoundFrame] {
+        let pxPerMM = ppi / 25.4 / Double(factor)
+        var frames: [FoundFrame] = []
+        for (index, strip) in strips(in: small, pxPerMM: pxPerMM).enumerated() {
+            frames += framesInStrip(small, x0: strip.lowerBound, x1: strip.upperBound, strip: index,
+                                    pxPerMM: pxPerMM, factor: factor, format: format)
+        }
+        return frames
+    }
+
+    /// Column ranges that are mostly not holder: the film windows.
+    static func strips(in img: FloatImage, pxPerMM: Double) -> [Range<Int>] {
+        var lit = [Bool](repeating: false, count: img.width)
+        for x in 0..<img.width {
+            var n = 0
+            for y in 0..<img.height where img[x, y] > holderT { n += 1 }
+            lit[x] = n * 2 > img.height
+        }
+        return runs(of: lit).filter { Double($0.count) >= minStripMM * pxPerMM }
+    }
+
+    static func framesInStrip(_ img: FloatImage, x0: Int, x1: Int, strip: Int, pxPerMM: Double,
+                              factor: Int, format: FilmFormat) -> [FoundFrame] {
+        // Judge each row by the middle of the strip so the window edges do not interfere.
+        let inset = max(1, Int(Double(x1 - x0) * 0.08))
+        let a = x0 + inset, b = x1 - inset
+        guard b - a >= 4 else { return [] }
+        var lo = [Float](repeating: 0, count: img.height)
+        var med = lo, hi = lo
+        var scratch = [Float](repeating: 0, count: b - a)
+        for y in 0..<img.height {
+            for x in a..<b { scratch[x - a] = img[x, y] }
+            scratch.sort()
+            lo[y] = scratch[scratch.count / 10]
+            med[y] = scratch[scratch.count / 2]
+            hi[y] = scratch[scratch.count * 9 / 10]
+        }
+        let isFilm = (0..<img.height).map { med[$0] >= holderT && med[$0] <= openT }
+        // Bare base is the brightest film there is; the darkest part of a gap row still sits at base.
+        let filmLo = (0..<img.height).filter { isFilm[$0] }.map { lo[$0] }.sorted()
+        guard !filmLo.isEmpty else { return [] }
+        let base = filmLo[min(filmLo.count - 1, filmLo.count * 99 / 100)]
+
+        var rows = [Row](repeating: .holder, count: img.height)
+        for y in 0..<img.height {
+            if med[y] < holderT { rows[y] = .holder }
+            else if med[y] > openT { rows[y] = .open }
+            else if lo[y] > 0.75 * base && hi[y] < 1.3 * base && hi[y] < 1.35 * lo[y] { rows[y] = .gap }
+            else { rows[y] = .image }
+        }
+        // A "gap" thinner than a real one is image content that happens to be dark and even.
+        let minGap = max(2, Int((minGapMM * pxPerMM).rounded()))
+        for r in runs(of: rows.map { $0 == .gap }) where r.count < minGap {
+            for y in r { rows[y] = .image }
+        }
+
+        let frameLen = format.frameLengthMM * pxPerMM
+        let tol = lengthToleranceMM * pxPerMM
+        let gapLen = (format.pitchMM - format.frameLengthMM) * pxPerMM
+        var result: [FoundFrame] = []
+
+        // Work through each uninterrupted piece of film (image and gap rows).
+        for piece in runs(of: rows.map { $0 == .image || $0 == .gap }) {
+            var segments = runs(of: rows[piece].map { $0 == .image }).map {
+                ($0.lowerBound + piece.lowerBound)..<($0.upperBound + piece.lowerBound)
+            }
+            // A dark, even band across a frame looks like a gap; rejoin pieces that add up to one frame.
+            var merged: [Range<Int>] = []
+            var i = 0
+            while i < segments.count {
+                var j = i
+                while j + 1 < segments.count,
+                      Double(segments[j + 1].upperBound - segments[i].lowerBound) <= frameLen + tol {
+                    j += 1
+                }
+                merged.append(segments[i].lowerBound..<segments[j].upperBound)
+                i = j + 1
+            }
+            segments = merged
+
+            for seg in segments {
+                let len = Double(seg.count)
+                if len > frameLen + tol {
+                    // Frames with no visible gap between them: split by the nominal pitch.
+                    let n = max(1, Int(((len + gapLen) / (frameLen + gapLen)).rounded()))
+                    let each = (len - Double(n - 1) * gapLen) / Double(n)
+                    for k in 0..<n {
+                        let start = Double(seg.lowerBound) + Double(k) * (each + gapLen)
+                        result.append(frame(y0: start, y1: start + each, x0: x0, x1: x1, strip: strip, base: base,
+                                            partial: false, pxPerMM: pxPerMM, factor: factor, img: img))
+                    }
+                } else if len >= minPartialMM * pxPerMM {
+                    result.append(frame(y0: Double(seg.lowerBound), y1: Double(seg.upperBound), x0: x0, x1: x1,
+                                        strip: strip, base: base, partial: len < frameLen - tol,
+                                        pxPerMM: pxPerMM, factor: factor, img: img))
+                }
+            }
+        }
+        // Shooting order on this holder runs along the scan direction.
+        return result.sorted { $0.rect.y < $1.rect.y }
+    }
+
+    private static func frame(y0: Double, y1: Double, x0: Int, x1: Int, strip: Int, base: Float, partial: Bool,
+                              pxPerMM: Double, factor: Int, img: FloatImage) -> FoundFrame {
+        let side = sideTrimMM * pxPerMM, end = endTrimMM * pxPerMM
+        let f = Double(factor)
+        // Next to open light the window edge glows and the strip looks wider than the film is,
+        // so the sides are measured again from this frame's own rows.
+        let rows = max(0, Int(y0))..<min(img.height, max(Int(y0) + 1, Int(y1)))
+        var column = [Float](repeating: 0, count: rows.count)
+        let lit = (x0..<x1).map { x -> Bool in
+            for (i, y) in rows.enumerated() { column[i] = img[x, y] }
+            column.sort()
+            return column[column.count / 2] > holderT
+        }
+        let widest = runs(of: lit).max { $0.count < $1.count } ?? 0..<(x1 - x0)
+        let (x0, x1) = (x0 + widest.lowerBound, x0 + widest.upperBound)
+        let fx0 = Int(((Double(x0) + side) * f).rounded()), fx1 = Int(((Double(x1) - side) * f).rounded())
+        let fy0 = Int(((y0 + end) * f).rounded()), fy1 = Int(((y1 - end) * f).rounded())
+        let fullW = img.width * factor, fullH = img.height * factor
+        let cx0 = max(0, fx0), cy0 = max(0, fy0)
+        let rect = Rect(x: cx0, y: cy0, width: min(fullW, fx1) - cx0, height: min(fullH, fy1) - cy0)
+        return FoundFrame(rect: rect, strip: strip, baseT: base, partial: partial)
+    }
+
+    /// Index ranges of consecutive `true` values.
+    static func runs<C: Collection>(of flags: C) -> [Range<Int>] where C.Element == Bool {
+        var out: [Range<Int>] = []
+        var start: Int? = nil
+        var i = 0
+        for flag in flags {
+            if flag, start == nil { start = i }
+            if !flag, let s = start { out.append(s..<i); start = nil }
+            i += 1
+        }
+        if let s = start { out.append(s..<i) }
+        return out
+    }
+}

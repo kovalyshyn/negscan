@@ -1,0 +1,364 @@
+import ImageIO
+import XCTest
+import NegscanCore
+
+/// Synthetic holder at the scale the pipeline uses for frame finding: 3200 ppi shrunk 16×.
+struct FakeHolder {
+    static let factor = 16
+    static let ppi = 3200.0
+    static let pxPerMM = ppi / 25.4 / Double(factor)   // 7.87
+    static let frame = Int((36 * pxPerMM).rounded())   // 283
+    static let gap = Int((2 * pxPerMM).rounded())      // 16
+    static let base: Float = 0.2
+    static let image: Float = 0.05
+
+    var img = FloatImage(width: 540, height: 1908, fill: 0)
+    static let stripA = 60..<250
+    static let stripB = 300..<490
+    static let window = 40..<1870
+
+    /// A real holder: black plastic with two full-length windows that pass open light where no film lies.
+    init() {
+        fill(Self.stripA, Self.window, 1.0)
+        fill(Self.stripB, Self.window, 1.0)
+    }
+
+    /// A flat value fills the area; `image` paints uneven picture content, darker than base.
+    mutating func fill(_ strip: Range<Int>, _ rows: Range<Int>, _ value: Float) {
+        for y in rows {
+            for x in strip {
+                img[x, y] = value == Self.image ? 0.03 + 0.07 * Float((x * 7 + y * 3) % 10) / 10 : value
+            }
+        }
+    }
+
+    func find() -> [FoundFrame] {
+        FrameFinder.find(in: img, factor: Self.factor, ppi: Self.ppi, format: .bw135)
+    }
+}
+
+final class RasterTests: XCTestCase {
+    func testTIFFRoundTripKeepsPixelsAndResolution() throws {
+        let pixels: [UInt16] = [0, 1, 255, 256, 32768, 65535]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try TIFFIO.writeGray16(pixels, width: 3, height: 2, ppi: 3200, to: url)
+        let back = try TIFFIO.readGray16(url)
+        XCTAssertEqual(back.pixels, pixels)
+        XCTAssertEqual(back.width, 3)
+        XCTAssertEqual(back.height, 2)
+        XCTAssertEqual(back.ppi, 3200, accuracy: 0.5)
+    }
+
+    func testLinearizationEndpoints() {
+        let raw = Raw16(width: 3, height: 1, pixels: [0, 65535, 32768], ppi: 3200)
+        let lin = Tone.linear(raw, rect: Rect(x: 0, y: 0, width: 3, height: 1))
+        XCTAssertEqual(lin.pixels[0], 0)
+        XCTAssertEqual(lin.pixels[1], 1, accuracy: 1e-6)
+        XCTAssertEqual(lin.pixels[2], 0.2176, accuracy: 1e-3)
+    }
+
+    func testRotateCounterClockwise() {
+        // 1 2 3      3 6
+        // 4 5 6  ->  2 5
+        //            1 4
+        let r = Rotate.counterClockwise([1, 2, 3, 4, 5, 6], width: 3, height: 2)
+        XCTAssertEqual(r.width, 2)
+        XCTAssertEqual(r.height, 3)
+        XCTAssertEqual(r.pixels, [3, 6, 2, 5, 1, 4])
+    }
+}
+
+final class FrameFinderTests: XCTestCase {
+    func testFindsSixPlusOneFramesInShootingOrder() {
+        var h = FakeHolder()
+        // Strip A: six frames separated by base-level gaps.
+        var y = 100
+        h.fill(FakeHolder.stripA, y..<(y + 6 * FakeHolder.frame + 5 * FakeHolder.gap), FakeHolder.base)
+        var starts: [Int] = []
+        for _ in 0..<6 {
+            h.fill(FakeHolder.stripA, y..<(y + FakeHolder.frame), FakeHolder.image)
+            starts.append(y)
+            y += FakeHolder.frame + FakeHolder.gap
+        }
+        // Strip B: open light, then blank film, then one frame.
+        h.fill(FakeHolder.stripB, 100..<1400, 1.0)
+        h.fill(FakeHolder.stripB, 1400..<1500, FakeHolder.base)
+        h.fill(FakeHolder.stripB, 1500..<(1500 + FakeHolder.frame), FakeHolder.image)
+
+        let frames = h.find()
+        XCTAssertEqual(frames.count, 7)
+        XCTAssertEqual(frames.map(\.strip), [0, 0, 0, 0, 0, 0, 1])
+        // Within a strip the order runs along y.
+        let ys = frames.prefix(6).map(\.rect.y)
+        XCTAssertEqual(ys, ys.sorted())
+        XCTAssertFalse(frames.contains { $0.partial })
+        for (f, start) in zip(frames.prefix(6), starts) {
+            XCTAssertEqual(Double(f.rect.y), Double(start * 16), accuracy: 48)
+            XCTAssertEqual(Double(f.rect.height), 36 / 25.4 * 3200, accuracy: 96)
+            XCTAssertEqual(f.baseT, FakeHolder.base, accuracy: 0.01)
+        }
+        // Sides are trimmed inside the window.
+        XCTAssertGreaterThan(frames[0].rect.x, FakeHolder.stripA.lowerBound * 16)
+        XCTAssertLessThan(frames[0].rect.x + frames[0].rect.width, FakeHolder.stripA.upperBound * 16)
+    }
+
+    func testGlowBesideOpenLightDoesNotWidenTheFrame() {
+        var h = FakeHolder()
+        // Film in strip B is narrower than what looks lit: a faint glow spills 12 px onto the holder.
+        let glow = (FakeHolder.stripB.lowerBound - 12)..<(FakeHolder.stripB.upperBound + 12)
+        h.fill(glow, 100..<1400, 0.01)
+        h.fill(FakeHolder.stripB, 100..<1400, 1.0)
+        h.fill(FakeHolder.stripB, 1500..<(1500 + FakeHolder.frame), FakeHolder.image)
+        let frames = h.find()
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertGreaterThanOrEqual(frames[0].rect.x, FakeHolder.stripB.lowerBound * 16)
+        XCTAssertLessThanOrEqual(frames[0].rect.x + frames[0].rect.width, FakeHolder.stripB.upperBound * 16)
+    }
+
+    func testEmptyHolderGivesNoFrames() {
+        XCTAssertTrue(FakeHolder().find().isEmpty)
+        var lidOpen = FakeHolder()
+        lidOpen.img = FloatImage(width: 540, height: 1908, fill: 0)
+        XCTAssertTrue(lidOpen.find().isEmpty)
+    }
+
+    func testDarkBandInsideFrameDoesNotSplitIt() {
+        var h = FakeHolder()
+        h.fill(FakeHolder.stripA, 300..<400, FakeHolder.base)
+        h.fill(FakeHolder.stripA, 400..<(400 + FakeHolder.frame), FakeHolder.image)
+        h.fill(FakeHolder.stripA, 520..<530, FakeHolder.base)   // looks like a gap, is not one
+        h.fill(FakeHolder.stripA, (400 + FakeHolder.frame)..<800, FakeHolder.base)
+        let frames = h.find()
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertEqual(Double(frames[0].rect.height), 36 / 25.4 * 3200, accuracy: 96)
+    }
+
+    func testFramesWithoutVisibleGapAreSplitByPitch() {
+        var h = FakeHolder()
+        h.fill(FakeHolder.stripA, 300..<(300 + 2 * FakeHolder.frame + FakeHolder.gap), FakeHolder.image)
+        let frames = h.find()
+        XCTAssertEqual(frames.count, 2)
+        for f in frames { XCTAssertEqual(Double(f.rect.height), 36 / 25.4 * 3200, accuracy: 96) }
+    }
+
+    func testPartialFrameKeptAndSliverDropped() {
+        var h = FakeHolder()
+        h.fill(FakeHolder.stripA, 300..<450, FakeHolder.image)   // 19 mm: kept as partial
+        h.fill(FakeHolder.stripB, 300..<360, FakeHolder.image)   // 7.6 mm: dropped
+        let frames = h.find()
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertTrue(frames[0].partial)
+        XCTAssertEqual(frames[0].strip, 0)
+    }
+}
+
+final class SharpenTests: XCTestCase {
+    func edge() -> FloatImage {
+        var img = FloatImage(width: 64, height: 16, fill: 0.1)
+        for y in 0..<16 { for x in 32..<64 { img[x, y] = 0.5 } }
+        return img
+    }
+
+    func maxStep(_ img: FloatImage) -> Float {
+        (1..<img.width).map { abs(img[$0, 8] - img[$0 - 1, 8]) }.max()!
+    }
+
+    func testBlurPreservesMeanAndSoftensEdge() {
+        let sharp = edge()
+        let blurred = Sharpen.gaussianBlur(sharp, sigma: 1.8)
+        let m0 = sharp.pixels.reduce(0, +), m1 = blurred.pixels.reduce(0, +)
+        XCTAssertEqual(m0, m1, accuracy: m0 * 1e-3)
+        XCTAssertLessThan(maxStep(blurred), maxStep(sharp) * 0.5)
+    }
+
+    func testDeconvolutionSteepensBlurredEdgeAndStaysPositive() {
+        let blurred = Sharpen.gaussianBlur(edge(), sigma: 1.8)
+        let restored = Sharpen.richardsonLucy(blurred, sigma: 1.8, iterations: 10)
+        XCTAssertGreaterThan(maxStep(restored), maxStep(blurred) * 1.3)
+        XCTAssertGreaterThanOrEqual(restored.pixels.min()!, 0)
+    }
+
+    func testFlatImageIsUnchanged() {
+        let flat = FloatImage(width: 32, height: 32, fill: 0.25)
+        let out = Sharpen.richardsonLucy(flat, sigma: 1.6, iterations: 10)
+        for v in out.pixels { XCTAssertEqual(v, 0.25, accuracy: 1e-4) }
+    }
+
+    func testLevels() {
+        XCTAssertNil(SharpenLevel.off.parameters(ppi: 3200))
+        let m = SharpenLevel.medium.parameters(ppi: 3200)!
+        XCTAssertEqual(m.sigma, 1.6, accuracy: 1e-6)
+        XCTAssertEqual(m.iterations, 10)
+        XCTAssertEqual(SharpenLevel.medium.parameters(ppi: 1600)!.sigma, 0.8, accuracy: 1e-6)
+    }
+}
+
+final class InvertTests: XCTestCase {
+    func testDensityIsZeroAtBaseAndOneAtTenthOfBase() {
+        let t = FloatImage(width: 2, height: 1, pixels: [0.2, 0.02])
+        let d = Invert.density(t, baseT: 0.2)
+        XCTAssertEqual(d.pixels[0], 0, accuracy: 1e-5)
+        XCTAssertEqual(d.pixels[1], 1, accuracy: 1e-5)
+    }
+
+    func testDenserNegativeIsBrighterAndNothingRealIsClipped() {
+        // A smooth ramp of densities 0.1…1.1.
+        let w = 400, h = 300
+        var d = FloatImage(width: w, height: h, fill: 0)
+        for y in 0..<h { for x in 0..<w { d[x, y] = 0.1 + Float(x) / Float(w - 1) } }
+        let (black, white) = Invert.points(d)
+        XCTAssertLessThan(black, 0.1)
+        XCTAssertGreaterThan(white, 1.1)
+        XCTAssertEqual(black, 0.1, accuracy: 0.05)
+        XCTAssertEqual(white, 1.1, accuracy: 0.05)
+        let p = Invert.positive(d, black: black, white: white)
+        XCTAssertLessThan(p.pixels[0], p.pixels[w - 1])
+        XCTAssertLessThanOrEqual(p.clippedLowPct, 0.01)
+        XCTAssertLessThanOrEqual(p.clippedHighPct, 0.01)
+    }
+
+    func testOpenLightThroughSprocketHolesDoesNotSetTheBlackPoint() {
+        let w = 400, h = 300
+        var d = FloatImage(width: w, height: h, fill: 0)
+        for y in 0..<h { for x in 0..<w { d[x, y] = 0.1 + Float(x) / Float(w - 1) } }
+        for y in 0..<6 { for x in 0..<w { d[x, y] = -0.7 } }   // a row of holes: 2 % of the frame
+        let (black, white) = Invert.points(d)
+        XCTAssertEqual(black, 0.1, accuracy: 0.05)
+        let p = Invert.positive(d, black: black, white: white)
+        XCTAssertLessThanOrEqual(p.clippedLowPct, 0.01)
+    }
+
+    func testDustSpeckDoesNotSetTheWhitePoint() {
+        let w = 400, h = 300
+        var d = FloatImage(width: w, height: h, fill: 0)
+        for y in 0..<h { for x in 0..<w { d[x, y] = 0.1 + Float(x) / Float(w - 1) } }
+        for y in 100..<103 { for x in 100..<103 { d[x, y] = 4.0 } }   // 9 px of opaque dust
+        XCTAssertLessThan(Invert.points(d).white, 1.3)
+    }
+}
+
+final class MetadataTests: XCTestCase {
+    func testDateForms() {
+        XCTAssertEqual(FrameMetadata.normalizeDate("2026:12:07 17:00:00"), "2026:12:07 17:00:00")
+        XCTAssertEqual(FrameMetadata.normalizeDate("2026-12-07 17:05"), "2026:12:07 17:05:00")
+        XCTAssertEqual(FrameMetadata.normalizeDate("2025-03-29"), "2025:03:29 00:00:00")
+        XCTAssertNil(FrameMetadata.normalizeDate("2026:13:07 17:00:00"))
+        XCTAssertNil(FrameMetadata.normalizeDate("yesterday"))
+    }
+
+    func testExposureForms() {
+        XCTAssertEqual(FrameMetadata.parseExposure("1/125")!, 0.008, accuracy: 1e-9)
+        XCTAssertEqual(FrameMetadata.parseExposure("0.008")!, 0.008, accuracy: 1e-9)
+        XCTAssertNil(FrameMetadata.parseExposure("fast"))
+        XCTAssertNil(FrameMetadata.parseExposure("1/0"))
+    }
+
+    func testNewFieldsWinAndOldOnesAreKept() {
+        let old = FrameMetadata(iso: 400, model: "Seagull 4A", focalLength: 75)
+        let merged = FrameMetadata(iso: 320).merged(over: old)
+        XCTAssertEqual(merged, FrameMetadata(iso: 320, model: "Seagull 4A", focalLength: 75))
+        XCTAssertTrue(FrameMetadata().isEmpty)
+    }
+
+    func testMetadataLandsInTheTIFF() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let meta = FrameMetadata(dateTimeOriginal: "2025:03:29 13:29:00", iso: 100, make: "Shanghai",
+                                 model: "Seagull 4A", lens: "28-105mm", focalLength: 75, fNumber: 5.6,
+                                 exposureTime: 0.008)
+        try TIFFIO.writeGray16([0, 65535, 100, 200], width: 2, height: 2, ppi: 3200, metadata: meta, to: url)
+        let src = CGImageSourceCreateWithURL(url as CFURL, nil)!
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any]
+        let exif = props[kCGImagePropertyExifDictionary] as! [CFString: Any]
+        let tiff = props[kCGImagePropertyTIFFDictionary] as! [CFString: Any]
+        XCTAssertEqual(exif[kCGImagePropertyExifDateTimeOriginal] as? String, "2025:03:29 13:29:00")
+        XCTAssertEqual(exif[kCGImagePropertyExifISOSpeedRatings] as? [Int], [100])
+        XCTAssertEqual(exif[kCGImagePropertyExifFocalLength] as! Double, 75, accuracy: 0.01)
+        XCTAssertEqual(exif[kCGImagePropertyExifFNumber] as! Double, 5.6, accuracy: 0.01)
+        XCTAssertEqual(exif[kCGImagePropertyExifExposureTime] as! Double, 0.008, accuracy: 1e-4)
+        XCTAssertEqual(exif[kCGImagePropertyExifLensModel] as? String, "28-105mm")
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFMake] as? String, "Shanghai")
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFModel] as? String, "Seagull 4A")
+        XCTAssertEqual(try TIFFIO.readGray16(url).pixels, [0, 65535, 100, 200])
+    }
+}
+
+final class CameraProfileTests: XCTestCase {
+    func testProfilesSurviveSaveAndLoadAndMissingFileIsEmpty() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("negscan-" + UUID().uuidString).appendingPathComponent("cameras.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        XCTAssertEqual(try CameraProfiles.load(from: url), [:])
+        let profiles = ["dynax7": FrameMetadata(model: "Minolta Dynax 7", focalLength: 50),
+                        "seagull": FrameMetadata(make: "Shanghai", model: "Seagull 4A", focalLength: 75)]
+        try CameraProfiles.save(profiles, to: url)
+        XCTAssertEqual(try CameraProfiles.load(from: url), profiles)
+        // What the command line gives overrides the profile.
+        let used = FrameMetadata(iso: 320, focalLength: 28).merged(over: profiles["dynax7"])
+        XCTAssertEqual(used, FrameMetadata(iso: 320, model: "Minolta Dynax 7", focalLength: 28))
+    }
+}
+
+final class ManifestTests: XCTestCase {
+    func testNextNumberContinuesTheRoll() {
+        let files = ["roll_01.tif", "roll_07.tif", "roll_x.tif", "other_30.tif", "roll_03.jpg", "thumbs"]
+        XCTAssertEqual(Numbering.nextNumber(existingFiles: files, roll: "roll"), 8)
+        XCTAssertEqual(Numbering.nextNumber(existingFiles: [], roll: "roll"), 1)
+        XCTAssertEqual(Numbering.fileName(roll: "roll", number: 8), "roll_08.tif")
+    }
+
+    func testFirstNumberPrecedence() {
+        let old = HolderManifest(raw: "holder-01.tiff", film: "bw135", ppi: 3200, sharpen: "medium",
+                                 firstNumber: 5, frames: [])
+        let files = ["roll_05.tif", "roll_11.tif"]
+        XCTAssertEqual(Numbering.firstNumber(start: 17, previous: old, existingFiles: files, roll: "roll"), 17)
+        XCTAssertEqual(Numbering.firstNumber(start: nil, previous: old, existingFiles: files, roll: "roll"), 5)
+        XCTAssertEqual(Numbering.firstNumber(start: nil, previous: nil, existingFiles: files, roll: "roll"), 12)
+    }
+}
+
+/// Runs the whole conversion on the real scan saved during the driver check, when it is present.
+final class RealScanTests: XCTestCase {
+    static let rawURL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("spike/out/full3200.tiff")
+
+    func testSavedHolderScanGivesSevenCleanFrames() throws {
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: Self.rawURL.path), "saved scan not present")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("negscan-" + UUID().uuidString)
+        let rawCopy = dir.appendingPathComponent("raw/holder-01.tiff")
+        try FileManager.default.createDirectory(at: rawCopy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: rawCopy, withDestinationURL: Self.rawURL)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var opts = ConvertOptions(rawURL: rawCopy, rollDir: dir, roll: "roll")
+        let first = try Pipeline.convert(opts)
+        XCTAssertEqual(first.frames.count, 7)
+        XCTAssertEqual(first.frames.map(\.number), Array(1...7))
+        for f in first.frames {
+            XCTAssertEqual(Double(f.rect.height), 36 / 25.4 * 3200, accuracy: 200, "frame \(f.number) length")
+            XCTAssertLessThanOrEqual(f.clippedLowPct, 0.01, "frame \(f.number) shadows")
+            XCTAssertLessThanOrEqual(f.clippedHighPct, 0.01, "frame \(f.number) highlights")
+            XCTAssertGreaterThan(f.white - f.black, 0.4, "frame \(f.number) density range")
+            XCTAssertLessThan(f.white - f.black, 2.5, "frame \(f.number) density range")
+        }
+        let out = try TIFFIO.readGray16(dir.appendingPathComponent("roll_01.tif"))
+        XCTAssertGreaterThan(out.width, out.height)
+        XCTAssertEqual(out.ppi, 3200, accuracy: 0.5)
+        XCTAssertGreaterThan(Set(out.pixels).count, 20000)
+
+        // Converting the same raw again reuses the numbers instead of adding duplicates.
+        opts.sharpen = .off
+        let second = try Pipeline.convert(opts)
+        XCTAssertEqual(second.frames.map(\.number), Array(1...7))
+        let tifs = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".tif") }
+        XCTAssertEqual(tifs.count, 7)
+    }
+
+    func testUnsupportedFilmIsRefused() {
+        let opts = ConvertOptions(rawURL: Self.rawURL, rollDir: FileManager.default.temporaryDirectory,
+                                  roll: "roll", film: "color135")
+        XCTAssertThrowsError(try Pipeline.convert(opts))
+    }
+}
