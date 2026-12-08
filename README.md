@@ -174,7 +174,6 @@ driver's own corrections (negscan switches all of them off).
 | `Sources/negscan/` | Command line and scanner control |
 | `Tests/NegscanCoreTests/` | Unit tests on synthetic images |
 | `docs/` | Design notes and project state (in Ukrainian) |
-| `spike/probe/` | Throwaway utility used to explore the scanner driver |
 
 ## License
 
