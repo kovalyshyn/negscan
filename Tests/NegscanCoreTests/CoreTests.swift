@@ -134,6 +134,21 @@ final class FrameFinderTests: XCTestCase {
         XCTAssertEqual(Double(frames[0].rect.height), 36 / 25.4 * 3200, accuracy: 96)
     }
 
+    func testThinNightFrameWithShadowsNearBaseStaysWhole() {
+        var h = FakeHolder()
+        let start = 400, half = FakeHolder.frame / 2
+        h.fill(FakeHolder.stripA, 300..<start, FakeHolder.base)
+        // Half the frame is featureless shadow only 0.045 D above base, as on an underexposed negative.
+        h.fill(FakeHolder.stripA, start..<(start + half), FakeHolder.base * 0.9)
+        h.fill(FakeHolder.stripA, (start + half)..<(start + FakeHolder.frame), FakeHolder.image)
+        h.fill(FakeHolder.stripA, (start + FakeHolder.frame)..<800, FakeHolder.base)
+        let frames = h.find()
+        XCTAssertEqual(frames.count, 1)
+        XCTAssertFalse(frames[0].partial)
+        XCTAssertEqual(Double(frames[0].rect.y), Double(start * 16), accuracy: 48)
+        XCTAssertEqual(Double(frames[0].rect.height), 36 / 25.4 * 3200, accuracy: 96)
+    }
+
     func testFramesWithoutVisibleGapAreSplitByPitch() {
         var h = FakeHolder()
         h.fill(FakeHolder.stripA, 300..<(300 + 2 * FakeHolder.frame + FakeHolder.gap), FakeHolder.image)

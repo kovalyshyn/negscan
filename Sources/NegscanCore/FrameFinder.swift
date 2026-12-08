@@ -28,6 +28,8 @@ public enum FrameFinder {
     static let holderT: Float = 0.003
     static let openT: Float = 0.6
     static let minStripMM = 15.0
+    /// A row counts as bare film only if even its darkest part is this close to base level.
+    static let gapFloor: Float = 0.94
     static let minGapMM = 0.4
     static let lengthToleranceMM = 1.5
     static let minPartialMM = 12.0
@@ -83,7 +85,8 @@ public enum FrameFinder {
         for y in 0..<img.height {
             if med[y] < holderT { rows[y] = .holder }
             else if med[y] > openT { rows[y] = .open }
-            else if lo[y] > 0.75 * base && hi[y] < 1.3 * base && hi[y] < 1.35 * lo[y] { rows[y] = .gap }
+            // Real gaps measure 0.96–1.07 of base; the deep shadows of a thin night frame reach 0.92.
+            else if lo[y] > gapFloor * base && hi[y] < 1.3 * base && hi[y] < 1.35 * lo[y] { rows[y] = .gap }
             else { rows[y] = .image }
         }
         // A "gap" thinner than a real one is image content that happens to be dark and even.
