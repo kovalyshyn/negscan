@@ -5,14 +5,17 @@ let usage = """
 negscan — сканування і конвертація негативів на Epson V600
 
   negscan scan --roll НАЗВА [--out ПАПКА] [--res 3200] [--sharpen off|low|medium|high]
+               [--tone flat|normal]
                [--start N] [--film bw135] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
       Сканує всю рамку одним проходом і розкладає на кадри.
       Результат: ПАПКА/НАЗВА/НАЗВА_NN.tif, сирий скан у ПАПКА/НАЗВА/raw/.
       ПАПКА за замовчуванням — ~/Pictures/scan.
+      --tone flat (типово): увесь діапазон негатива, низький контраст, під обробку.
+      --tone normal: готовіша картинка — чорне на основі плівки, контрастна крива.
       --no-keep-raw видаляє сирий скан (~565 МБ) після успішної конвертації;
       переробити ці кадри через convert потім буде неможливо.
 
-  negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--sharpen …] [--start N] [--film bw135]
+  negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--sharpen …] [--tone …] [--start N]
       Конвертує вже збережений сирий скан рамки ще раз, без сканера.
 
   negscan info
@@ -44,7 +47,7 @@ struct Arguments {
 
     static let valueOptions: Set<String> = ["--roll", "--out", "--res", "--sharpen", "--start", "--film", "--area",
                                             "--date", "--iso", "--make", "--model", "--focal", "--fnumber",
-                                            "--exposure", "--camera", "--lens"]
+                                            "--exposure", "--camera", "--lens", "--tone"]
     static let flagOptions: Set<String> = ["--raw-only", "--no-keep-raw"]
 
     init(_ args: [String]) {
@@ -70,6 +73,12 @@ struct Arguments {
         guard let s = values["--sharpen"] else { return .medium }
         guard let level = SharpenLevel(rawValue: s) else { die("--sharpen: off, low, medium або high") }
         return level
+    }
+
+    var tone: ToneMode {
+        guard let s = values["--tone"] else { return .flat }
+        guard let mode = ToneMode(rawValue: s) else { die("--tone: flat або normal") }
+        return mode
     }
 
     var start: Int? {
@@ -130,7 +139,7 @@ func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) -> Int {
     let t0 = Date()
     do {
         let m = try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: rollDir, roll: roll, film: args.film,
-                                                    sharpen: args.sharpen, start: args.start,
+                                                    sharpen: args.sharpen, tone: args.tone, start: args.start,
                                                     metadata: args.metadata, log: say))
         say(String(format: "готово: %d кадрів у %@ (обробка %.0f с)", m.frames.count, rollDir.path,
                    Date().timeIntervalSince(t0)))

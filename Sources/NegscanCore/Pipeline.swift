@@ -7,18 +7,20 @@ public struct ConvertOptions {
     public var roll: String
     public var film: String
     public var sharpen: SharpenLevel
+    public var tone: ToneMode
     public var start: Int?
     /// Shooting data to embed; fields left nil are taken from the previous run of the same raw.
     public var metadata: FrameMetadata
     public var log: (String) -> Void
 
-    public init(rawURL: URL, rollDir: URL, roll: String, film: String = "bw135", sharpen: SharpenLevel = .medium,
+    public init(rawURL: URL, rollDir: URL, roll: String, film: String = "bw135", sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
                 start: Int? = nil, metadata: FrameMetadata = FrameMetadata(), log: @escaping (String) -> Void = { _ in }) {
         self.rawURL = rawURL
         self.rollDir = rollDir
         self.roll = roll
         self.film = film
         self.sharpen = sharpen
+        self.tone = tone
         self.start = start
         self.metadata = metadata
         self.log = log
@@ -60,7 +62,8 @@ public enum Pipeline {
         let previous = HolderManifest.load(forRaw: o.rawURL)
         let first = Numbering.firstNumber(start: o.start, previous: previous, existingFiles: existing, roll: o.roll)
         var manifest = HolderManifest(raw: o.rawURL.lastPathComponent, film: o.film, ppi: raw.ppi,
-                                      sharpen: o.sharpen.rawValue, firstNumber: first, frames: [])
+                                      sharpen: o.sharpen.rawValue, firstNumber: first, frames: [],
+                                      tone: o.tone.rawValue)
         let metadata = o.metadata.merged(over: previous?.metadata)
         manifest.metadata = metadata.isEmpty ? nil : metadata
         guard !found.isEmpty else {
@@ -83,8 +86,8 @@ public enum Pipeline {
             t = t.cropped(Rect(x: frame.rect.x - padded.x, y: frame.rect.y - padded.y,
                                width: frame.rect.width, height: frame.rect.height))
             let density = Invert.density(t, baseT: frame.baseT)
-            let (black, white) = Invert.points(density)
-            let positive = Invert.positive(density, black: black, white: white)
+            let (black, white) = Invert.points(density, tone: o.tone)
+            let positive = Invert.positive(density, black: black, white: white, tone: o.tone)
             let turned = Rotate.counterClockwise(positive.pixels, width: positive.width, height: positive.height)
             try TIFFIO.writeGray16(turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
                                    metadata: manifest.metadata, to: o.rollDir.appendingPathComponent(name))
@@ -103,7 +106,8 @@ public enum Pipeline {
                          positive.clippedLowPct + positive.clippedHighPct, frame.partial ? "  (неповний кадр)" : ""))
         }
 
-        if let previous {
+        // Only meaningful when the earlier run wrote into this same roll.
+        if let previous, previous.frames.first?.file.hasPrefix(o.roll + "_") ?? false {
             let now = Set(manifest.frames.map(\.file))
             let stale = previous.frames.map(\.file).filter { !now.contains($0) }
             if !stale.isEmpty {

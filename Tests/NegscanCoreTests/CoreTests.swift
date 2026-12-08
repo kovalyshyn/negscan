@@ -233,6 +233,28 @@ final class InvertTests: XCTestCase {
         XCTAssertLessThanOrEqual(p.clippedHighPct, 0.01)
     }
 
+    func testNormalToneIsBlackAtBaseContrastyAndNeverHardClipsShadows() {
+        // Densities from 0.1 below base (grain scatter) up to 1.2.
+        let w = 1301
+        var d = FloatImage(width: w, height: 1, fill: 0)
+        for x in 0..<w { d[x, 0] = -0.1 + Float(x) / 1000 }
+        let (black, white) = Invert.points(d, tone: .normal)
+        XCTAssertEqual(black, 0)
+        let normal = Invert.positive(d, black: black, white: white, tone: .normal)
+        let flat = Invert.positive(d, black: black, white: white, tone: .flat)
+        // Monotonic, and bare base (x = 100) is close to black.
+        XCTAssertEqual(normal.pixels, normal.pixels.sorted())
+        XCTAssertLessThan(normal.pixels[100], 1000)
+        // Below base nothing sticks to zero abruptly: distinct values survive.
+        XCTAssertGreaterThan(Set(normal.pixels[0..<100]).count, 5)
+        XCTAssertEqual(normal.clippedLowPct, 0)
+        // Midtones are steeper than in the flat rendering.
+        let mid = w / 2
+        let slopeNormal = Int(normal.pixels[mid + 50]) - Int(normal.pixels[mid - 50])
+        let slopeFlat = Int(flat.pixels[mid + 50]) - Int(flat.pixels[mid - 50])
+        XCTAssertGreaterThan(Double(slopeNormal), Double(slopeFlat) * 1.3)
+    }
+
     func testOpenLightThroughSprocketHolesDoesNotSetTheBlackPoint() {
         let w = 400, h = 300
         var d = FloatImage(width: w, height: h, fill: 0)

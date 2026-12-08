@@ -78,9 +78,10 @@ public struct HolderManifest: Codable, Equatable {
     public var firstNumber: Int
     public var frames: [FrameRecord]
     public var metadata: FrameMetadata?
+    public var tone: String?
 
     public init(raw: String, film: String, ppi: Double, sharpen: String, firstNumber: Int,
-                frames: [FrameRecord], metadata: FrameMetadata? = nil) {
+                frames: [FrameRecord], metadata: FrameMetadata? = nil, tone: String? = nil) {
         self.raw = raw
         self.film = film
         self.ppi = ppi
@@ -88,6 +89,7 @@ public struct HolderManifest: Codable, Equatable {
         self.firstNumber = firstNumber
         self.frames = frames
         self.metadata = metadata
+        self.tone = tone
     }
 
     public static func url(forRaw raw: URL) -> URL {

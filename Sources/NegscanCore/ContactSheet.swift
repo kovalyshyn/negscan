@@ -39,7 +39,7 @@ public enum ContactSheet {
         </head>
         <body>
         <h1>\(escape(roll))</h1>
-        <p>\(escape(holder)) · \(manifest.frames.count) кадрів · \(Int(manifest.ppi)) ppi · різкість: \(escape(manifest.sharpen))</p>
+        <p>\(escape(holder)) · \(manifest.frames.count) кадрів · \(Int(manifest.ppi)) ppi · різкість: \(escape(manifest.sharpen)) · тон: \(escape(manifest.tone ?? "flat"))</p>
         <main>
         \(cells)
         </main>

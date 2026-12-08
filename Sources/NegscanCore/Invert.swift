@@ -13,7 +13,34 @@ public struct Positive {
     public let clippedHighPct: Double
 }
 
+/// How densities become output tones.
+public enum ToneMode: String, CaseIterable {
+    /// The frame's whole density range spread evenly: nothing lost, low contrast.
+    case flat
+    /// A finished-looking picture: black at film base, an S-curve for contrast, soft shoulders.
+    case normal
+}
+
 public enum Invert {
+    /// Midtone contrast gain of the `normal` curve.
+    static let normalContrast: Float = 1.5
+    /// Width of the soft toe around film base, as a share of the output range.
+    static let toeWidth: Float = 0.03
+
+    /// The `normal` curve for inputs 0…1, as a 16-bit lookup table.
+    static let normalLUT: [UInt16] = (0..<65536).map { i in
+        let y = Double(i) / 65535, a = Double(normalContrast)
+        let up = pow(y, a), down = pow(1 - y, a)
+        return UInt16((up / (up + down) * 65535).rounded())
+    }
+
+    /// Black and white points for a tone mode. `normal` anchors black to bare film base, so
+    /// unexposed film is black on every frame of the roll.
+    public static func points(_ density: FloatImage, tone: ToneMode) -> (black: Float, white: Float) {
+        let p = points(density)
+        return tone == .normal ? (0, max(p.white, 0.2)) : p
+    }
+
     static let lowPercentile = 0.0001
     static let highPercentile = 0.9999
     static let marginFraction: Float = 0.02
@@ -59,10 +86,23 @@ public enum Invert {
     }
 
     /// Positive image, linear in density: denser negative means brighter output.
-    public static func positive(_ density: FloatImage, black: Float, white: Float) -> Positive {
+    public static func positive(_ density: FloatImage, black: Float, white: Float,
+                                tone: ToneMode = .flat) -> Positive {
         let scale = 1 / (white - black)
         var out = [UInt16](repeating: 0, count: density.pixels.count)
         var low = 0, high = 0
+        if tone == .normal {
+            // Grain makes bare base scatter around zero; a smooth toe keeps that from clipping.
+            let e2 = toeWidth * toeWidth
+            let lut = normalLUT
+            for (i, d) in density.pixels.enumerated() {
+                let v = (d - black) * scale
+                let y = (v + (v * v + e2).squareRoot()) / 2
+                if y > 1 { high += 1; out[i] = 65535 } else { out[i] = lut[Int(y * 65535 + 0.5)] }
+            }
+            return Positive(pixels: out, width: density.width, height: density.height, black: black, white: white,
+                            clippedLowPct: 0, clippedHighPct: Double(high) / Double(out.count) * 100)
+        }
         for (i, d) in density.pixels.enumerated() {
             let v = (d - black) * scale
             if v < 0 { if d >= notFilm { low += 1 }; out[i] = 0 }

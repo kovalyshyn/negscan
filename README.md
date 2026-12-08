@@ -22,7 +22,7 @@ route:
 - **16-bit masters.** The scanner's real 16-bit data is kept end to end; output is 16-bit TIFF.
 - **No clipped tones.** Black and white points are set per frame so that at most 0.01 % of
   pixels are cut off at either end. The result looks flat on purpose: contrast is your call
-  in the editor.
+  in the editor. `--tone normal` gives a more finished picture instead.
 - **Reproducible.** The raw holder scan is kept, so frames can be converted again with other
   settings without rescanning.
 
@@ -94,6 +94,7 @@ Load the next strips and run the same command again: frame numbering continues.
 | `--out DIR` | Where roll folders are created. Default `~/Pictures/scan`. |
 | `--res N` | Scan resolution in ppi, 300–6400. Default 3200. |
 | `--sharpen off\|low\|medium\|high` | Strength of the deconvolution. Default `medium`. |
+| `--tone flat\|normal` | `flat` (default) spreads the frame's whole density range evenly: low contrast, nothing lost. `normal` gives a finished-looking picture: black at film base and an S-curve for contrast. |
 | `--start N` | Number of the first frame in this holder, instead of continuing the roll. |
 | `--no-keep-raw` | Delete the raw holder scan after a successful conversion. |
 | `--raw-only` | Scan and keep the raw file, do not convert. |
