@@ -5,10 +5,12 @@ let usage = """
 negscan — сканування і конвертація негативів на Epson V600
 
   negscan scan --roll НАЗВА [--out ПАПКА] [--res 3200] [--sharpen off|low|medium|high]
-               [--start N] [--film bw135] [--raw-only] [--area x,y,ш,в]
+               [--start N] [--film bw135] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
       Сканує всю рамку одним проходом і розкладає на кадри.
       Результат: ПАПКА/НАЗВА/НАЗВА_NN.tif, сирий скан у ПАПКА/НАЗВА/raw/.
       ПАПКА за замовчуванням — ~/Pictures/scan.
+      --no-keep-raw видаляє сирий скан (~565 МБ) після успішної конвертації;
+      переробити ці кадри через convert потім буде неможливо.
 
   negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--sharpen …] [--start N] [--film bw135]
       Конвертує вже збережений сирий скан рамки ще раз, без сканера.
@@ -43,7 +45,7 @@ struct Arguments {
     static let valueOptions: Set<String> = ["--roll", "--out", "--res", "--sharpen", "--start", "--film", "--area",
                                             "--date", "--iso", "--make", "--model", "--focal", "--fnumber",
                                             "--exposure", "--camera", "--lens"]
-    static let flagOptions: Set<String> = ["--raw-only"]
+    static let flagOptions: Set<String> = ["--raw-only", "--no-keep-raw"]
 
     init(_ args: [String]) {
         var i = 0
@@ -122,7 +124,9 @@ struct Arguments {
     }
 }
 
-func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) {
+/// Returns the number of frames written.
+@discardableResult
+func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) -> Int {
     let t0 = Date()
     do {
         let m = try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: rollDir, roll: roll, film: args.film,
@@ -130,6 +134,7 @@ func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) {
                                                     metadata: args.metadata, log: say))
         say(String(format: "готово: %d кадрів у %@ (обробка %.0f с)", m.frames.count, rollDir.path,
                    Date().timeIntervalSince(t0)))
+        return m.frames.count
     } catch {
         die("\(error)")
     }
@@ -171,6 +176,9 @@ case "scan":
         die("вкажіть --roll НАЗВА (без «/»)\n\n" + usage)
     }
     guard args.film == "bw135" else { die("\(PipelineError.unsupportedFilm(args.film))") }
+    guard !(args.flags.contains("--raw-only") && args.flags.contains("--no-keep-raw")) else {
+        die("--raw-only і --no-keep-raw разом не мають сенсу: скан було б одразу видалено")
+    }
     let res = Int(args.values["--res"] ?? "3200") ?? 0
     guard (300...6400).contains(res) else { die("--res: від 300 до 6400") }
     var area: [Double]? = nil
@@ -200,7 +208,20 @@ case "scan":
         guard let url else { die("драйвер не віддав файл") }
         say(String(format: "скан збережено за %.0f с: %@", Date().timeIntervalSince(t0), url.path))
         if args.flags.contains("--raw-only") { exit(0) }
-        runConvert(raw: url, rollDir: rollDir, roll: roll, args: args)
+        let frames = runConvert(raw: url, rollDir: rollDir, roll: roll, args: args)
+        if args.flags.contains("--no-keep-raw") {
+            if frames == 0 {
+                say("сирий скан залишено, бо кадрів не знайдено: \(url.path)")
+            } else {
+                // The manifest next to it stays, so holder numbering continues.
+                do {
+                    try fm.removeItem(at: url)
+                    say("сирий скан видалено (--no-keep-raw)")
+                } catch {
+                    say("увага: не вдалося видалити сирий скан: \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
 case "camera":
