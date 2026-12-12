@@ -1,5 +1,14 @@
 import Foundation
 
+public enum OutputFormat: String {
+    /// 16-bit TIFF: the master for further editing.
+    case tiff
+    /// 8-bit JPEG: a finished picture, a tenth of the size, little room left for editing.
+    case jpeg
+
+    var ext: String { self == .tiff ? "tif" : "jpg" }
+}
+
 public struct ConvertOptions {
     public var rawURL: URL
     /// Folder that receives the frames; its name is not used, `roll` names the files.
@@ -7,6 +16,7 @@ public struct ConvertOptions {
     public var roll: String
     /// nil: the film of the previous conversion of this raw, or bw135.
     public var film: String?
+    public var format: OutputFormat
     public var sharpen: SharpenLevel
     public var tone: ToneMode
     public var start: Int?
@@ -14,12 +24,14 @@ public struct ConvertOptions {
     public var metadata: FrameMetadata
     public var log: (String) -> Void
 
-    public init(rawURL: URL, rollDir: URL, roll: String, film: String? = nil, sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
+    public init(rawURL: URL, rollDir: URL, roll: String, film: String? = nil, format: OutputFormat = .tiff,
+                sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
                 start: Int? = nil, metadata: FrameMetadata = FrameMetadata(), log: @escaping (String) -> Void = { _ in }) {
         self.rawURL = rawURL
         self.rollDir = rollDir
         self.roll = roll
         self.film = film
+        self.format = format
         self.sharpen = sharpen
         self.tone = tone
         self.start = start
@@ -81,7 +93,7 @@ public enum Pipeline {
 
         for (i, frame) in found.enumerated() {
             let number = first + i
-            let name = Numbering.fileName(roll: o.roll, number: number)
+            let name = Numbering.fileName(roll: o.roll, number: number, ext: o.format.ext)
             let padded = frame.rect.padded(sharpenPad, within: raw.width, raw.height)
             var t = Tone.linear(raw, rect: padded)
             t = Sharpen.apply(o.sharpen, to: t, ppi: raw.ppi)
@@ -97,8 +109,15 @@ public enum Pipeline {
             case .half:
                 turned = Rotate.half(positive.pixels, width: positive.width, height: positive.height)
             }
-            try TIFFIO.writeGray16(turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
-                                   metadata: manifest.metadata, to: o.rollDir.appendingPathComponent(name))
+            let url = o.rollDir.appendingPathComponent(name)
+            switch o.format {
+            case .tiff:
+                try TIFFIO.writeGray16(turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
+                                       metadata: manifest.metadata, to: url)
+            case .jpeg:
+                try TIFFIO.writeJPEG(from: turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
+                                     metadata: manifest.metadata, to: url)
+            }
 
             let thumbName = (name as NSString).deletingPathExtension + ".jpg"
             let thumb = thumbnail(turned.pixels, width: turned.width, height: turned.height)

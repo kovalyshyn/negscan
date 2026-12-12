@@ -5,19 +5,21 @@ let usage = """
 negscan — сканування і конвертація негативів на Epson V600
 
   negscan scan --roll НАЗВА [--out ПАПКА] [--res 3200] [--sharpen off|low|medium|high]
-               [--tone flat|normal]
+               [--tone flat|normal] [--format tiff|jpeg]
                [--start N] [--film bw135|bw120] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
       Сканує всю рамку одним проходом і розкладає на кадри.
       Результат: ПАПКА/НАЗВА/НАЗВА_NN.tif, сирий скан у ПАПКА/НАЗВА/raw/.
       ПАПКА за замовчуванням — ~/Pictures/scan.
       --tone flat (типово): увесь діапазон негатива, низький контраст, під обробку.
       --tone normal: готовіша картинка — чорне на основі плівки, контрастна крива.
+      --format jpeg: готові 8-бітні JPEG замість 16-бітних TIFF (у ~10 разів менші, запасу
+      для обробки мало); якщо --tone не вказано, вмикає --tone normal.
       --film bw135 (типово) — вузька ч/б плівка; bw120 — ч/б середній формат (6×4,5, 6×6, 6×7).
       --no-keep-raw видаляє сирий скан (~565 МБ) після успішної конвертації;
       переробити ці кадри через convert потім буде неможливо.
 
   negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--film …] [--sharpen …] [--tone …]
-                  [--start N]
+                  [--format …] [--start N]
       Конвертує вже збережений сирий скан рамки ще раз, без сканера.
 
   negscan info
@@ -49,7 +51,7 @@ struct Arguments {
 
     static let valueOptions: Set<String> = ["--roll", "--out", "--res", "--sharpen", "--start", "--film", "--area",
                                             "--date", "--iso", "--make", "--model", "--focal", "--fnumber",
-                                            "--exposure", "--camera", "--lens", "--tone"]
+                                            "--exposure", "--camera", "--lens", "--tone", "--format"]
     static let flagOptions: Set<String> = ["--raw-only", "--no-keep-raw"]
 
     init(_ args: [String]) {
@@ -77,8 +79,17 @@ struct Arguments {
         return level
     }
 
+    var format: OutputFormat {
+        guard let s = values["--format"] else { return .tiff }
+        guard let f = OutputFormat(rawValue: s == "jpg" ? "jpeg" : s == "tif" ? "tiff" : s) else {
+            die("--format: tiff або jpeg")
+        }
+        return f
+    }
+
+    /// A JPEG has no room for heavy editing, so it gets the finished look unless told otherwise.
     var tone: ToneMode {
-        guard let s = values["--tone"] else { return .flat }
+        guard let s = values["--tone"] else { return format == .jpeg ? .normal : .flat }
         guard let mode = ToneMode(rawValue: s) else { die("--tone: flat або normal") }
         return mode
     }
@@ -140,7 +151,7 @@ struct Arguments {
 func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) -> Int {
     let t0 = Date()
     do {
-        let m = try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: rollDir, roll: roll, film: args.film,
+        let m = try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: rollDir, roll: roll, film: args.film, format: args.format,
                                                     sharpen: args.sharpen, tone: args.tone, start: args.start,
                                                     metadata: args.metadata, log: say))
         say(String(format: "готово: %d кадрів у %@ (обробка %.0f с)", m.frames.count, rollDir.path,

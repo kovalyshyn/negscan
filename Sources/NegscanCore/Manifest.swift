@@ -109,15 +109,15 @@ public struct HolderManifest: Codable, Equatable {
 }
 
 public enum Numbering {
-    public static func fileName(roll: String, number: Int) -> String {
-        "\(roll)_" + String(format: "%02d", number) + ".tif"
+    public static func fileName(roll: String, number: Int, ext: String = "tif") -> String {
+        "\(roll)_" + String(format: "%02d", number) + "." + ext
     }
 
     /// One past the highest frame number already present for this roll; 1 for an empty folder.
     public static func nextNumber(existingFiles: [String], roll: String) -> Int {
         let prefix = roll + "_"
         let used = existingFiles.compactMap { name -> Int? in
-            guard name.hasPrefix(prefix), name.hasSuffix(".tif") else { return nil }
+            guard name.hasPrefix(prefix), name.hasSuffix(".tif") || name.hasSuffix(".jpg") else { return nil }
             return Int(name.dropFirst(prefix.count).dropLast(4))
         }
         return (used.max() ?? 0) + 1

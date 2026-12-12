@@ -50,21 +50,8 @@ public enum TIFFIO {
         return Raw16(width: w, height: h, pixels: pixels, ppi: ppi)
     }
 
-    /// Writes an uncompressed 16-bit gray TIFF tagged Gray Gamma 2.2.
-    /// (LZW makes grainy 16-bit data larger, so no compression.)
-    public static func writeGray16(_ pixels: [UInt16], width: Int, height: Int, ppi: Double,
-                                  metadata: FrameMetadata? = nil, to url: URL) throws {
-        precondition(pixels.count == width * height)
-        let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) } as CFData
-        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
-        guard let provider = CGDataProvider(data: data),
-              let space = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2),
-              let img = CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 16,
-                                bytesPerRow: width * 2, space: space, bitmapInfo: info, provider: provider,
-                                decode: nil, shouldInterpolate: false, intent: .defaultIntent),
-              let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.tiff" as CFString, 1, nil) else {
-            throw ImageIOError.cannotWrite(url.path)
-        }
+    /// Resolution and shooting data in the form ImageIO writes into a file.
+    static func properties(ppi: Double, metadata: FrameMetadata?) -> [CFString: Any] {
         var tiff: [CFString: Any] = [kCGImagePropertyTIFFSoftware: "negscan"]
         var exif: [CFString: Any] = [:]
         if let m = metadata {
@@ -86,12 +73,42 @@ public enum TIFFIO {
             kCGImagePropertyTIFFDictionary: tiff,
         ]
         if !exif.isEmpty { props[kCGImagePropertyExifDictionary] = exif }
+        return props
+    }
+
+    /// Writes an uncompressed 16-bit gray TIFF tagged Gray Gamma 2.2.
+    /// (LZW makes grainy 16-bit data larger, so no compression.)
+    public static func writeGray16(_ pixels: [UInt16], width: Int, height: Int, ppi: Double,
+                                  metadata: FrameMetadata? = nil, to url: URL) throws {
+        precondition(pixels.count == width * height)
+        let data = pixels.withUnsafeBufferPointer { Data(buffer: $0) } as CFData
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue)
+        guard let provider = CGDataProvider(data: data),
+              let space = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2),
+              let img = CGImage(width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 16,
+                                bytesPerRow: width * 2, space: space, bitmapInfo: info, provider: provider,
+                                decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.tiff" as CFString, 1, nil) else {
+            throw ImageIOError.cannotWrite(url.path)
+        }
+        let props = properties(ppi: ppi, metadata: metadata)
         CGImageDestinationAddImage(dest, img, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { throw ImageIOError.cannotWrite(url.path) }
     }
 
-    /// Writes an 8-bit gray JPEG (contact-sheet thumbnails only, never a master file).
-    public static func writeJPEG8(_ pixels: [UInt8], width: Int, height: Int, to url: URL) throws {
+    /// Writes a finished frame as an 8-bit gray JPEG with the same shooting data a TIFF would carry.
+    public static func writeJPEG(from pixels: [UInt16], width: Int, height: Int, ppi: Double,
+                                 metadata: FrameMetadata? = nil, to url: URL) throws {
+        let bytes = pixels.map { UInt8((UInt32($0) * 255 + 32767) / 65535) }
+        var props = properties(ppi: ppi, metadata: metadata)
+        props[kCGImageDestinationLossyCompressionQuality] = 0.92
+        try writeJPEG8(bytes, width: width, height: height, properties: props, to: url)
+    }
+
+    /// Writes an 8-bit gray JPEG; with no properties it is a contact-sheet thumbnail.
+    public static func writeJPEG8(_ pixels: [UInt8], width: Int, height: Int,
+                                  properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.85],
+                                  to url: URL) throws {
         precondition(pixels.count == width * height)
         guard let provider = CGDataProvider(data: Data(pixels) as CFData),
               let space = CGColorSpace(name: CGColorSpace.genericGrayGamma2_2),
@@ -102,7 +119,7 @@ public enum TIFFIO {
               let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else {
             throw ImageIOError.cannotWrite(url.path)
         }
-        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        CGImageDestinationAddImage(dest, img, properties as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { throw ImageIOError.cannotWrite(url.path) }
     }
 }

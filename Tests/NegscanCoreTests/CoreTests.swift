@@ -376,6 +376,11 @@ final class CameraProfileTests: XCTestCase {
 }
 
 final class ManifestTests: XCTestCase {
+    func testNumberingCountsJPEGFramesToo() {
+        XCTAssertEqual(Numbering.nextNumber(existingFiles: ["r_01.tif", "r_02.jpg", "thumbs"], roll: "r"), 3)
+        XCTAssertEqual(Numbering.fileName(roll: "r", number: 4, ext: "jpg"), "r_04.jpg")
+    }
+
     func testNextNumberContinuesTheRoll() {
         let files = ["roll_01.tif", "roll_07.tif", "roll_x.tif", "other_30.tif", "roll_03.jpg", "thumbs"]
         XCTAssertEqual(Numbering.nextNumber(existingFiles: files, roll: "roll"), 8)
@@ -429,6 +434,25 @@ final class RealScanTests: XCTestCase {
         XCTAssertEqual(second.frames.map(\.number), Array(1...7))
         let tifs = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".tif") }
         XCTAssertEqual(tifs.count, 7)
+    }
+
+    func testJPEGFrameIsEightBitAndKeepsShootingData() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("negscan-\(UUID().uuidString).jpg")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var m = FrameMetadata()
+        m.model = "Rolleicord Vb"
+        m.iso = 100
+        let pixels = (0..<(64 * 64)).map { UInt16($0 * 16) }
+        try TIFFIO.writeJPEG(from: pixels, width: 64, height: 64, ppi: 3200, metadata: m, to: url)
+        let src = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(src) as String?, "public.jpeg")
+        let props = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any])
+        XCTAssertEqual(props[kCGImagePropertyDepth] as? Int, 8)
+        XCTAssertEqual(props[kCGImagePropertyPixelWidth] as? Int, 64)
+        let tiff = try XCTUnwrap(props[kCGImagePropertyTIFFDictionary] as? [CFString: Any])
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFModel] as? String, "Rolleicord Vb")
+        let exif = try XCTUnwrap(props[kCGImagePropertyExifDictionary] as? [CFString: Any])
+        XCTAssertEqual((exif[kCGImagePropertyExifISOSpeedRatings] as? [Int])?.first, 100)
     }
 
     func testUnsupportedFilmIsRefused() {
