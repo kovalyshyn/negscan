@@ -35,7 +35,7 @@ a little and amplifies grain a little.
 | Film | State |
 |---|---|
 | B&W 35 mm (135) | working |
-| B&W medium format (120) | not implemented yet |
+| B&W medium format (120) | working for 6×6 (`--film bw120`); 6×4.5 and 6×7 not tried on real film yet |
 | Colour negative | not implemented yet |
 
 ## Requirements
@@ -98,7 +98,8 @@ Load the next strips and run the same command again: frame numbering continues.
 | `--start N` | Number of the first frame in this holder, instead of continuing the roll. |
 | `--no-keep-raw` | Delete the raw holder scan after a successful conversion. |
 | `--raw-only` | Scan and keep the raw file, do not convert. |
-| `--film bw135` | Film type. Only `bw135` works today. |
+| `--film bw135\|bw120` | Film type: `bw135` (default) or `bw120` for medium format. On 120 a frame is whatever lies between two gaps, so 6×4.5, 6×6 and 6×7 need no separate setting; frames are turned 180° (right for a twin-lens 6×6 loaded the usual way). |
+| `--format tiff\|jpeg` | `tiff` (default) writes 16-bit masters for editing. `jpeg` writes finished 8-bit JPEGs about a tenth of the size and switches to `--tone normal` unless `--tone` is given. |
 
 ### Converting again
 
