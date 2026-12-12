@@ -99,12 +99,15 @@ final class ScannerSession: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
     func scannerDevice(_ scanner: ICScannerDevice, didSelect functionalUnit: ICScannerFunctionalUnit, error: Error?) {
         // The driver first answers with an empty flatbed unit (and error -9922); ask until the film unit arrives.
         guard functionalUnit.type == .positiveTransparency, !functionalUnit.supportedBitDepths.isEmpty else {
+            // After power-on or a long idle the scanner first homes its carriage and warms the lamp,
+            // and refuses the film unit until that is over; give it a minute.
             selectAttempts += 1
-            if selectAttempts > 8 {
-                result = .failure(.failed("драйвер не вмикає слайд-модуль (режим «позитив на просвіт»)"))
+            if selectAttempts > 30 {
+                result = .failure(.failed("драйвер не вмикає слайд-модуль (режим «позитив на просвіт») за 60 с"))
                 return
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { scanner.requestSelect(.positiveTransparency) }
+            if selectAttempts == 4 { log("сканер прокидається, чекаю (до 1 хв)…") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { scanner.requestSelect(.positiveTransparency) }
             return
         }
         guard !started else { return }
