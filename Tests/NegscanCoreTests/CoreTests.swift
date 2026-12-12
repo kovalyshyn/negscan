@@ -38,6 +38,13 @@ struct FakeHolder {
 }
 
 final class RasterTests: XCTestCase {
+    func testSquare120FramesTurnHalfAndOthersLikeNarrowFilm() {
+        XCTAssertEqual(FilmFormat.bw120.turn(frameLengthMM: 56.5), .half)
+        XCTAssertEqual(FilmFormat.bw120.turn(frameLengthMM: 43), .counterClockwise)
+        XCTAssertEqual(FilmFormat.bw120.turn(frameLengthMM: 69), .counterClockwise)
+        XCTAssertEqual(FilmFormat.bw135.turn(frameLengthMM: 36), .counterClockwise)
+    }
+
     func testRotateHalf() {
         let r = Rotate.half([1, 2, 3, 4, 5, 6], width: 3, height: 2)
         XCTAssertEqual(r.width, 3)

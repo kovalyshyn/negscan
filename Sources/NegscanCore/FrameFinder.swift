@@ -16,11 +16,20 @@ public struct FilmFormat {
     public let trimSidesToImage: Bool
     /// How to turn a frame so it comes out the right way up.
     public let turn: Turn
+    /// A different turn for square frames (50–62 mm along the strip), if they need one.
+    public let squareTurn: Turn?
+
+    /// On 120 the film runs sideways through a 6×4.5 folder, so its frames lie like 135 ones,
+    /// while a twin-lens 6×6 moves the film upwards and its frames lie upside down.
+    public func turn(frameLengthMM: Double) -> Turn {
+        if let squareTurn, (50...62).contains(frameLengthMM) { return squareTurn }
+        return turn
+    }
 
     public static let bw135 = FilmFormat(frameLengthMM: 36, pitchMM: 38, minGapMM: 0.4, minFrameMM: 12,
-                                         trimSidesToImage: false, turn: .counterClockwise)
+                                         trimSidesToImage: false, turn: .counterClockwise, squareTurn: nil)
     public static let bw120 = FilmFormat(frameLengthMM: nil, pitchMM: 0, minGapMM: 1.5, minFrameMM: 30,
-                                         trimSidesToImage: true, turn: .half)
+                                         trimSidesToImage: true, turn: .counterClockwise, squareTurn: .half)
 
     public static func named(_ name: String) -> FilmFormat? {
         switch name {

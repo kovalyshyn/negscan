@@ -103,7 +103,7 @@ public enum Pipeline {
             let (black, white) = Invert.points(density, tone: o.tone)
             let positive = Invert.positive(density, black: black, white: white, tone: o.tone)
             let turned: (pixels: [UInt16], width: Int, height: Int)
-            switch format.turn {
+            switch format.turn(frameLengthMM: Double(frame.rect.height) / raw.ppi * 25.4) {
             case .counterClockwise:
                 turned = Rotate.counterClockwise(positive.pixels, width: positive.width, height: positive.height)
             case .half:
