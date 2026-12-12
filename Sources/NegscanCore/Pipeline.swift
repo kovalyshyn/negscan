@@ -112,13 +112,11 @@ public enum Pipeline {
                     ColorNegative.base($0, frames: rects, factor: factor, pxPerMM: pxPerMM) ?? found[0].baseT
                 }
             }
-            whites = (0..<3).map { c in
-                ColorNegative.white(smalls[c], frames: found.map { ($0.rect, bases[$0.strip]![c]) }, factor: factor)
-            }
+            whites = ColorNegative.whites(smalls, frames: found.map { ($0.rect, bases[$0.strip]!) }, factor: factor)
             for (strip, b) in bases.sorted(by: { $0.key < $1.key }) {
                 o.log(String(format: "  смужка %d: основа плівки R %.3f  G %.3f  B %.3f", strip + 1, b[0], b[1], b[2]))
             }
-            o.log(String(format: "  щільність найсвітлішого в рамці: R %.2f  G %.2f  B %.2f", whites[0], whites[1], whites[2]))
+            o.log(String(format: "  шкала щільності каналів: R %.2f  G %.2f  B %.2f", whites[0], whites[1], whites[2]))
         }
 
         for (i, frame) in found.enumerated() {

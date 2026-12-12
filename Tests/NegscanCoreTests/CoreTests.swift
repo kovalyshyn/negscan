@@ -539,6 +539,27 @@ final class ColorNegativeTests: XCTestCase {
         XCTAssertEqual(scaled[1], 0.5, accuracy: 0.05)
     }
 
+    /// A deep blue sky is the densest thing on the film, in the blue channel only. It must not
+    /// decide the colour balance of everything else.
+    func testBlueSkyDoesNotShiftTheBalance() {
+        var planes = Self.planes()
+        let sky: [Float] = [0.3, 0.6, 2.2]
+        for c in 0..<3 {
+            for y in 100..<180 { for x in 20..<280 { planes[c][x, y] = Self.bases[c] * pow(10, -sky[c]) } }
+        }
+        let whites = ColorNegative.whites(planes, frames: Self.frames.map { ($0, Self.bases) }, factor: 16)
+        XCTAssertEqual(whites[0] / whites[1], Self.gammas[0] / Self.gammas[1], accuracy: 0.03)
+        XCTAssertEqual(whites[2] / whites[1], Self.gammas[2] / Self.gammas[1], accuracy: 0.03)
+    }
+
+    func testNormalBrightnessIsNotSetByOneSaturatedChannel() {
+        let grey = FloatImage(width: 4, height: 4, pixels: (0..<16).map { 0.1 + Float($0) * 0.03 })
+        let blue = FloatImage(width: 4, height: 4, pixels: (0..<16).map { 0.1 + Float($0) * 0.09 })
+        let normal = ColorNegative.points([grey, grey, blue], tone: .normal)
+        XCTAssertEqual(normal.white, 0.85, accuracy: 0.05)   // mean of the peaks 0.55, 0.55 and 1.45
+        XCTAssertGreaterThanOrEqual(ColorNegative.points([grey, grey, blue], tone: .flat).white, 1.45)
+    }
+
     func testOnePairOfPointsServesAllChannels() {
         let a = FloatImage(width: 4, height: 4, pixels: (0..<16).map { 0.1 + Float($0) * 0.02 })
         let b = FloatImage(width: 4, height: 4, pixels: (0..<16).map { 0.3 + Float($0) * 0.04 })

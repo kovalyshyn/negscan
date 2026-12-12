@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 /// Colour negative: each channel is inverted like a black-and-white one, with its own film base
@@ -9,6 +10,8 @@ public enum ColorNegative {
     static let baseMarginMM = 2.0
     static let basePercentile = 0.99
     static let whitePercentile = 0.999
+    /// Thinner green density than this is too close to bare film to compare the channels by.
+    static let minRatioDensity: Float = 0.1
     /// In `normal` tone a frame is never stretched by more than this (1 = the densest frame of the holder).
     static let minNormalWhite: Float = 0.25
 
@@ -48,11 +51,41 @@ public enum ColorNegative {
         return max(0.05, values[min(values.count - 1, Int(Double(values.count) * whitePercentile))])
     }
 
+    /// Density scale of each channel for the whole holder. Green sets the size (its densest picture
+    /// content); red and blue follow from how their density relates to green in a typical pixel.
+    /// The densest spot itself is no guide: it is usually sky, and sky is not neutral.
+    static func whites(_ smalls: [FloatImage], frames: [(rect: Rect, bases: [Float])], factor: Int) -> [Float] {
+        let green = white(smalls[1], frames: frames.map { ($0.rect, $0.bases[1]) }, factor: factor)
+        var ratios: [[Float]] = [[], []]
+        for f in frames {
+            let x0 = f.rect.x / factor + 1, x1 = min(smalls[1].width, (f.rect.x + f.rect.width) / factor) - 1
+            let y0 = f.rect.y / factor + 1, y1 = min(smalls[1].height, (f.rect.y + f.rect.height) / factor) - 1
+            guard x1 > x0, y1 > y0 else { continue }
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    let g = log10(f.bases[1] / max(smalls[1][x, y], 1e-6))
+                    guard g > minRatioDensity else { continue }
+                    ratios[0].append(log10(f.bases[0] / max(smalls[0][x, y], 1e-6)) / g)
+                    ratios[1].append(log10(f.bases[2] / max(smalls[2][x, y], 1e-6)) / g)
+                }
+            }
+        }
+        let median = ratios.map { r -> Float in r.isEmpty ? 1 : r.sorted()[r.count / 2] }
+        return [max(0.05, green * median[0]), green, max(0.05, green * median[1])]
+    }
+
     /// One black and one white point for all three channels of a frame, so its colour balance stays.
     /// `scaled` are the channel densities divided by the holder-wide channel whites.
     static func points(_ scaled: [FloatImage], tone: ToneMode) -> (black: Float, white: Float) {
+        if tone == .normal {
+            // Brightness is judged by the three channels together: a deep blue sky is very dense in one
+            // channel only, and fitting that one in would leave the rest of the picture in the dark.
+            var mean = scaled[0]
+            for c in scaled.dropFirst() { mean.pixels = vDSP.add(mean.pixels, c.pixels) }
+            mean.pixels = vDSP.multiply(1 / Float(scaled.count), mean.pixels)
+            return (0, max(Invert.points(mean).white, minNormalWhite))
+        }
         let each = scaled.map { Invert.points($0) }
-        let black = each.map(\.black).min() ?? 0, white = each.map(\.white).max() ?? 1
-        return tone == .normal ? (0, max(white, minNormalWhite)) : (black, white)
+        return (each.map(\.black).min() ?? 0, each.map(\.white).max() ?? 1)
     }
 }
