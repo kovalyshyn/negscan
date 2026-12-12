@@ -36,7 +36,8 @@ a little and amplifies grain a little.
 |---|---|
 | B&W 35 mm (135) | working |
 | B&W medium format (120) | working (`--film bw120`), tried on 6×6 and 6×4.5; 6×7 not tried on real film yet |
-| Colour negative (C-41, ECN-2) | working (`--film color135`, `color120`), tried on 35 mm ECN-2, 120 C-41 and 35 mm Harman Phoenix II; no infrared dust removal |
+| Colour negative (C-41, ECN-2) | working (`--film color135`, `color120`), tried on 35 mm ECN-2, 120 C-41 and 35 mm Harman Phoenix II |
+| Infrared dust removal | working for colour film (`--ice`), tried on one holder of 35 mm C-41 |
 
 ## Requirements
 
@@ -98,6 +99,7 @@ Load the next strips and run the same command again: frame numbering continues.
 | `--start N` | Number of the first frame in this holder, instead of continuing the roll. |
 | `--no-keep-raw` | Delete the raw holder scan after a successful conversion. |
 | `--raw-only` | Scan and keep the raw file, do not convert. |
+| `--ice` | Colour film only: a second pass with the scanner's infrared lamp (about 7 more minutes at 3200 ppi), from which dust, hairs and scratches are found and filled in. Works at 800, 1600 and 3200 ppi. With `convert`, uses the infrared pass saved next to the raw scan. |
 | `--film bw135\|bw120\|color135\|color120` | Film type: `bw135` (default) or `bw120` for medium format; `color135` / `color120` for colour negatives, scanned as 48-bit RGB. On 120 a frame is whatever lies between two gaps, so 6×4.5, 6×6 and 6×7 need no separate setting; square frames are turned 180° (right for a twin-lens 6×6), other sizes 90° like 35 mm (right for a 6×4.5 folder held level). |
 | `--format tiff\|jpeg` | `tiff` (default) writes 16-bit masters for editing. `jpeg` writes finished 8-bit JPEGs about a tenth of the size and switches to `--tone normal` unless `--tone` is given. |
 
@@ -169,7 +171,9 @@ balance and only brightness is fitted frame by frame. Output is 16-bit RGB tagge
   the frame edge and has to be cropped in the editor.
 - Very thin (underexposed) frames, whose shadows sit almost at film-base level, are the hardest
   case for frame detection and may be cut short.
-- No dust or scratch removal.
+- Dust removal (`--ice`) needs colour film: the silver of black-and-white film blocks infrared.
+  The infrared pass talks to the scanner through a module of Epson's own driver
+  (`Interpreter A1.bundle`), so it depends on that driver staying installed.
 - Frames are not rotated to their shooting orientation.
 - Command-line messages are in Ukrainian.
 
