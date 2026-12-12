@@ -118,7 +118,7 @@ if let id = command([0x1C, 0x49], reply: 80) {
     print("модель: \(String(bytes: id[46..<62], encoding: .ascii) ?? "?")")
 }
 
-// 4. Optional scan: irprobe scan ir|gray|rgb [dpi] [out.pnm]
+// 4. Optional scan: irprobe scan ir|gray|rgb [dpi] [out.pnm] [8|16]
 func simple(_ bytes: [UInt8], _ what: String) -> Bool {
     guard let r = command(bytes, reply: 1) else { return false }
     if r[0] != 0x06 { print(String(format: "%@: відповідь 0x%02X замість ACK", what, r[0])); return false }
@@ -132,6 +132,7 @@ if args.count >= 3, args[1] == "scan" {
     let dpi = args.count > 3 ? Int(args[3]) ?? 400 : 400
     let out = args.count > 4 ? args[4] : "/tmp/irprobe.pnm"
     let channels = mode == "rgb" ? 3 : 1
+    let depth = args.count > 5 ? Int(args[5]) ?? 8 : 8
     let width = 17280 * dpi / 6400 / 8 * 8, height = 61056 * dpi / 6400
     trace = false
     scan: do {
@@ -140,10 +141,10 @@ if args.count >= 3, args[1] == "scan" {
         put32(&p, 0, dpi); put32(&p, 4, dpi)
         put32(&p, 8, 0); put32(&p, 12, 0); put32(&p, 16, width); put32(&p, 20, height)
         p[24] = channels == 3 ? 0x13 : 0x00     // colour: byte sequence RGB; else monochrome
-        p[25] = 8                               // bits per sample
+        p[25] = UInt8(depth)                         // bits per sample
         p[26] = mode == "ir" ? 3 : 1            // option unit: 1 = film unit, 3 = film unit + infrared
         p[27] = 0
-        let bytesPerLine = width * channels
+        let bytesPerLine = width * channels * depth / 8
         p[28] = UInt8(max(2, min(32, 65536 / bytesPerLine) / 2 * 2))
         p[29] = 0x03                            // gamma: user defined, 1.0
         p[37] = 0x00                            // positive film: no inversion
@@ -162,7 +163,7 @@ if args.count >= 3, args[1] == "scan" {
         guard g[0] == 0x02, g[1] & 0xC0 == 0 else { print("сканер не готовий або помилка"); break scan }
         func g32(_ o: Int) -> Int { Int(g[o]) | Int(g[o + 1]) << 8 | Int(g[o + 2]) << 16 | Int(g[o + 3]) << 24 }
         let blockLen = g32(2), blocks = g32(6), lastLen = g32(10)
-        print("блоків \(blocks) × \(blockLen) + \(lastLen); очікую \(width)×\(height)×\(channels) = \(bytesPerLine * height)")
+        print("блоків \(blocks) × \(blockLen) + \(lastLen); очікую \(width)×\(height)×\(channels), \(depth) біт = \(bytesPerLine * height)")
         var image = [UInt8]()
         image.reserveCapacity(bytesPerLine * height)
         let total = blocks + (lastLen > 0 ? 1 : 0)
@@ -172,11 +173,19 @@ if args.count >= 3, args[1] == "scan" {
             guard intRead(&buf, UInt32(len + 1)) != 0 else { print("читання блоку \(n) не вдалося"); break scan }
             if buf[len] & 0xD0 != 0 { print(String(format: "блок %d: статус 0x%02X", n, buf[len])); break scan }
             image.append(contentsOf: buf.prefix(len))
+            if n % 1000 == 0 { print("  блок \(n) з \(total)") }
             if n < total { var ack: [UInt8] = [0x06]; _ = intWrite(&ack, 1) }
         }
         print(String(format: "знято %d байт за %.0f с", image.count, Date().timeIntervalSince(t1)))
         let rows = image.count / bytesPerLine
-        var file = Data("P\(channels == 3 ? 6 : 5)\n\(width) \(rows)\n255\n".utf8)
+        if depth == 16 {
+            // PNM wants the high byte first; the scanner sends the low one first.
+            image.withUnsafeMutableBufferPointer { b in
+                var i = 0
+                while i + 1 < b.count { b.swapAt(i, i + 1); i += 2 }
+            }
+        }
+        var file = Data("P\(channels == 3 ? 6 : 5)\n\(width) \(rows)\n\(depth == 16 ? 65535 : 255)\n".utf8)
         file.append(contentsOf: image.prefix(rows * bytesPerLine))
         try? file.write(to: URL(fileURLWithPath: out))
         print("збережено \(out) (\(width)×\(rows))")
