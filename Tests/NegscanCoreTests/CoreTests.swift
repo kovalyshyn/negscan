@@ -38,6 +38,12 @@ struct FakeHolder {
 }
 
 final class RasterTests: XCTestCase {
+    func testRotateHalf() {
+        let r = Rotate.half([1, 2, 3, 4, 5, 6], width: 3, height: 2)
+        XCTAssertEqual(r.width, 3)
+        XCTAssertEqual(r.pixels, [6, 5, 4, 3, 2, 1])
+    }
+
     func testTIFFRoundTripKeepsPixelsAndResolution() throws {
         let pixels: [UInt16] = [0, 1, 255, 256, 32768, 65535]
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tif")
@@ -70,6 +76,38 @@ final class RasterTests: XCTestCase {
 }
 
 final class FrameFinderTests: XCTestCase {
+    /// Clear-base 120 film in the single wide window: three 6×6 frames with uneven gaps, a bare
+    /// film edge along one side and a short tail of base before the open end of the window.
+    func testFindsThreeSixBySixFramesOnClearBaseAndTrimsTheFilmEdge() {
+        let mm = FakeHolder.pxPerMM
+        let base: Float = 0.78
+        var img = FloatImage(width: 540, height: 1908, fill: 0)
+        let window = 22..<472
+        func paint(_ rows: Range<Int>, _ value: (Int, Int) -> Float) {
+            for y in rows { for x in window { img[x, y] = value(x, y) } }
+        }
+        let frame = Int((56.5 * mm).rounded())
+        let starts = [258, 258 + frame + Int(5.5 * mm), 258 + 2 * frame + Int(9 * mm)]
+        let filmEnd = starts[2] + frame + 8
+        paint(160..<1890) { _, _ in 0.98 }
+        paint(200..<filmEnd) { _, _ in base }
+        // The tail of base after the last frame (8 rows) is shorter than a gap between frames.
+        for s in starts {
+            // The first 1 mm of the window shows the film edge, a little under base.
+            paint(s..<(s + frame)) { x, y in x < 30 ? 0.74 : 0.05 + 0.2 * Float((x * 7 + y * 3) % 10) / 10 }
+        }
+        
+        let frames = FrameFinder.find(in: img, factor: 16, ppi: 3200, format: .bw120)
+        XCTAssertEqual(frames.count, 3)
+        for (f, s) in zip(frames, starts) {
+            XCTAssertEqual(Double(f.rect.y), Double(s * 16), accuracy: 48)
+            XCTAssertEqual(Double(f.rect.height), Double(frame * 16), accuracy: 96)
+            XCTAssertGreaterThanOrEqual(f.rect.x, 30 * 16)
+            XCTAssertEqual(f.baseT, base, accuracy: 0.02)
+            XCTAssertFalse(f.partial)
+        }
+    }
+
     func testFindsSixPlusOneFramesInShootingOrder() {
         var h = FakeHolder()
         // Strip A: six frames separated by base-level gaps.

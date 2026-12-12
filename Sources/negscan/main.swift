@@ -6,16 +6,18 @@ negscan — сканування і конвертація негативів н
 
   negscan scan --roll НАЗВА [--out ПАПКА] [--res 3200] [--sharpen off|low|medium|high]
                [--tone flat|normal]
-               [--start N] [--film bw135] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
+               [--start N] [--film bw135|bw120] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
       Сканує всю рамку одним проходом і розкладає на кадри.
       Результат: ПАПКА/НАЗВА/НАЗВА_NN.tif, сирий скан у ПАПКА/НАЗВА/raw/.
       ПАПКА за замовчуванням — ~/Pictures/scan.
       --tone flat (типово): увесь діапазон негатива, низький контраст, під обробку.
       --tone normal: готовіша картинка — чорне на основі плівки, контрастна крива.
+      --film bw135 (типово) — вузька ч/б плівка; bw120 — ч/б середній формат (6×4,5, 6×6, 6×7).
       --no-keep-raw видаляє сирий скан (~565 МБ) після успішної конвертації;
       переробити ці кадри через convert потім буде неможливо.
 
-  negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--sharpen …] [--tone …] [--start N]
+  negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--film …] [--sharpen …] [--tone …]
+                  [--start N]
       Конвертує вже збережений сирий скан рамки ще раз, без сканера.
 
   negscan info
@@ -87,7 +89,7 @@ struct Arguments {
         return n
     }
 
-    var film: String { values["--film"] ?? "bw135" }
+    var film: String? { values["--film"] }
 
     /// Shooting data from the command line only.
     var explicitMetadata: FrameMetadata {
@@ -184,7 +186,7 @@ case "scan":
     guard let roll = args.values["--roll"], !roll.isEmpty, !roll.contains("/") else {
         die("вкажіть --roll НАЗВА (без «/»)\n\n" + usage)
     }
-    guard args.film == "bw135" else { die("\(PipelineError.unsupportedFilm(args.film))") }
+    if let f = args.film, FilmFormat.named(f) == nil { die("\(PipelineError.unsupportedFilm(f))") }
     guard !(args.flags.contains("--raw-only") && args.flags.contains("--no-keep-raw")) else {
         die("--raw-only і --no-keep-raw разом не мають сенсу: скан було б одразу видалено")
     }

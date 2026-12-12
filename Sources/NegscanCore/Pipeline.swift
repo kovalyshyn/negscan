@@ -5,7 +5,8 @@ public struct ConvertOptions {
     /// Folder that receives the frames; its name is not used, `roll` names the files.
     public var rollDir: URL
     public var roll: String
-    public var film: String
+    /// nil: the film of the previous conversion of this raw, or bw135.
+    public var film: String?
     public var sharpen: SharpenLevel
     public var tone: ToneMode
     public var start: Int?
@@ -13,7 +14,7 @@ public struct ConvertOptions {
     public var metadata: FrameMetadata
     public var log: (String) -> Void
 
-    public init(rawURL: URL, rollDir: URL, roll: String, film: String = "bw135", sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
+    public init(rawURL: URL, rollDir: URL, roll: String, film: String? = nil, sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
                 start: Int? = nil, metadata: FrameMetadata = FrameMetadata(), log: @escaping (String) -> Void = { _ in }) {
         self.rawURL = rawURL
         self.rollDir = rollDir
@@ -33,7 +34,7 @@ public enum PipelineError: Error, CustomStringConvertible {
     public var description: String {
         switch self {
         case .unsupportedFilm(let f):
-            return "тип плівки «\(f)» ще не реалізовано; зараз працює лише bw135"
+            return "тип плівки «\(f)» ще не реалізовано; зараз працюють bw135 і bw120"
         }
     }
 }
@@ -46,7 +47,9 @@ public enum Pipeline {
     /// Turns a raw whole-holder scan into positive frames, a manifest and a contact sheet.
     @discardableResult
     public static func convert(_ o: ConvertOptions) throws -> HolderManifest {
-        guard o.film == "bw135" else { throw PipelineError.unsupportedFilm(o.film) }
+        let previous = HolderManifest.load(forRaw: o.rawURL)
+        let film = o.film ?? previous?.film ?? "bw135"
+        guard let format = FilmFormat.named(film) else { throw PipelineError.unsupportedFilm(film) }
         let fm = FileManager.default
         o.log("читаю \(o.rawURL.lastPathComponent)…")
         var raw = try TIFFIO.readGray16(o.rawURL)
@@ -55,13 +58,12 @@ public enum Pipeline {
         // Look for frames at roughly 200 ppi: plenty for geometry, quick to analyse.
         let factor = max(1, Int((raw.ppi / 200).rounded()))
         let small = Tone.downsampledLinear(raw, factor: factor)
-        let found = FrameFinder.find(in: small, factor: factor, ppi: raw.ppi, format: .bw135)
+        let found = FrameFinder.find(in: small, factor: factor, ppi: raw.ppi, format: format)
 
         try fm.createDirectory(at: o.rollDir, withIntermediateDirectories: true)
         let existing = (try? fm.contentsOfDirectory(atPath: o.rollDir.path)) ?? []
-        let previous = HolderManifest.load(forRaw: o.rawURL)
         let first = Numbering.firstNumber(start: o.start, previous: previous, existingFiles: existing, roll: o.roll)
-        var manifest = HolderManifest(raw: o.rawURL.lastPathComponent, film: o.film, ppi: raw.ppi,
+        var manifest = HolderManifest(raw: o.rawURL.lastPathComponent, film: film, ppi: raw.ppi,
                                       sharpen: o.sharpen.rawValue, firstNumber: first, frames: [],
                                       tone: o.tone.rawValue)
         let metadata = o.metadata.merged(over: previous?.metadata)
@@ -88,7 +90,13 @@ public enum Pipeline {
             let density = Invert.density(t, baseT: frame.baseT)
             let (black, white) = Invert.points(density, tone: o.tone)
             let positive = Invert.positive(density, black: black, white: white, tone: o.tone)
-            let turned = Rotate.counterClockwise(positive.pixels, width: positive.width, height: positive.height)
+            let turned: (pixels: [UInt16], width: Int, height: Int)
+            switch format.turn {
+            case .counterClockwise:
+                turned = Rotate.counterClockwise(positive.pixels, width: positive.width, height: positive.height)
+            case .half:
+                turned = Rotate.half(positive.pixels, width: positive.width, height: positive.height)
+            }
             try TIFFIO.writeGray16(turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
                                    metadata: manifest.metadata, to: o.rollDir.appendingPathComponent(name))
 

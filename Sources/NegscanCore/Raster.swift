@@ -131,4 +131,9 @@ public enum Rotate {
         }
         return (out, height, width)
     }
+
+    /// Rotates 180°. A 6×6 frame from a twin-lens camera lies upside down in the 120 holder.
+    public static func half<T>(_ pixels: [T], width: Int, height: Int) -> (pixels: [T], width: Int, height: Int) {
+        (Array(pixels.reversed()), width, height)
+    }
 }
