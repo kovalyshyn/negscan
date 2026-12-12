@@ -6,7 +6,8 @@ negscan — сканування і конвертація негативів н
 
   negscan scan --roll НАЗВА [--out ПАПКА] [--res 3200] [--sharpen off|low|medium|high]
                [--tone flat|normal] [--format tiff|jpeg]
-               [--start N] [--film bw135|bw120|color135|color120] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
+               [--start N] [--film bw135|bw120|color135|color120] [--ice] [--no-keep-raw] [--raw-only]
+               [--area x,y,ш,в]
       Сканує всю рамку одним проходом і розкладає на кадри.
       Результат: ПАПКА/НАЗВА/НАЗВА_NN.tif, сирий скан у ПАПКА/НАЗВА/raw/.
       ПАПКА за замовчуванням — ~/Pictures/scan.
@@ -17,12 +18,16 @@ negscan — сканування і конвертація негативів н
       --film bw135 (типово) — вузька ч/б плівка; bw120 — ч/б середній формат (6×4,5, 6×6, 6×7).
       color135, color120 — кольоровий негатив (C-41, ECN-2): скан у кольорі 48 біт, маска плівки
       знімається сама, баланс кольору однаковий для всіх кадрів рамки.
+      --ice (лише кольорова плівка): другий прохід з інфрачервоною лампою (ще ~7 хв), за яким
+      з кадрів прибираються пил, волосини і подряпини. На ч/б плівці не працює: срібло
+      не пропускає інфрачервоне світло.
       --no-keep-raw видаляє сирий скан (~565 МБ) після успішної конвертації;
       переробити ці кадри через convert потім буде неможливо.
 
   negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--film …] [--sharpen …] [--tone …]
-                  [--format …] [--start N]
+                  [--format …] [--start N] [--ice]
       Конвертує вже збережений сирий скан рамки ще раз, без сканера.
+      --ice прибирає пил, якщо поруч лежить інфрачервоний прохід (holder-NN-ir.tiff).
 
   negscan info
       Показує, що віддає драйвер сканера.
@@ -220,6 +225,12 @@ case "scan":
     }
     let res = Int(args.values["--res"] ?? "3200") ?? 0
     guard (300...6400).contains(res) else { die("--res: від 300 до 6400") }
+    let ice = args.flags.contains("--ice")
+    if ice {
+        guard color else { die("\(PipelineError.infraredNeedsColour)") }
+        guard InfraredScanner.resolutions.contains(res) else { die("--ice працює на 800, 1600 і 3200 ppi") }
+        guard args.values["--area"] == nil else { die("--ice і --area разом не підтримуються") }
+    }
     var area: [Double]? = nil
     if let a = args.values["--area"] {
         area = a.split(separator: ",").compactMap { Double($0) }
@@ -246,6 +257,18 @@ case "scan":
     case .success(let url):
         guard let url else { die("драйвер не віддав файл") }
         say(String(format: "скан збережено за %.0f с: %@", Date().timeIntervalSince(t0), url.path))
+        if ice {
+            // A second pass with the infrared lamp: dyes let it through, dust does not.
+            say("сканую: інфрачервоний прохід для видалення пилу…")
+            let t1 = Date()
+            let irURL = infraredURL(forRaw: url)
+            switch InfraredScanner.scan(resolution: res, to: irURL, log: say) {
+            case .success:
+                say(String(format: "інфрачервоний прохід збережено за %.0f с: %@", Date().timeIntervalSince(t1), irURL.path))
+            case .failure(let e):
+                die("\(e.description)\nКольоровий скан збережено: \(url.path); без пилу його конвертує negscan convert.")
+            }
+        }
         if args.flags.contains("--raw-only") { exit(0) }
         let frames = runConvert(raw: url, rollDir: rollDir, roll: roll, args: args)
         if args.flags.contains("--no-keep-raw") {
@@ -255,6 +278,7 @@ case "scan":
                 // The manifest next to it stays, so holder numbering continues.
                 do {
                     try fm.removeItem(at: url)
+                    if ice { try? fm.removeItem(at: infraredURL(forRaw: url)) }
                     say("сирий скан видалено (--no-keep-raw)")
                 } catch {
                     say("увага: не вдалося видалити сирий скан: \(error.localizedDescription)")
