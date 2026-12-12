@@ -36,7 +36,7 @@ a little and amplifies grain a little.
 |---|---|
 | B&W 35 mm (135) | working |
 | B&W medium format (120) | working (`--film bw120`), tried on 6×6 and 6×4.5; 6×7 not tried on real film yet |
-| Colour negative (C-41, ECN-2) | working (`--film color135`, `color120`), tried on one holder of 35 mm ECN-2 film; no infrared dust removal |
+| Colour negative (C-41, ECN-2) | working (`--film color135`, `color120`), tried on 35 mm ECN-2, 120 C-41 and 35 mm Harman Phoenix II; no infrared dust removal |
 
 ## Requirements
 
