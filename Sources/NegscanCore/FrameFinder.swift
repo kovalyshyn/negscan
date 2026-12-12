@@ -66,6 +66,9 @@ public enum FrameFinder {
     /// The film edge reads a little under base (0.92–0.97 of it); no picture is this thin all along its side.
     static let sideFloor: Float = 0.8
     static let lengthToleranceMM = 1.5
+    /// Fogged film at the roll's start reads 0.88 of base: too dark for a gap, too even and thin for a picture.
+    static let fogFloor: Float = 0.8
+    static let fogSlackMM = 2.0
         static let sideTrimMM = 0.4
     static let endTrimMM = 0.15
 
@@ -140,7 +143,23 @@ public enum FrameFinder {
         var result: [FoundFrame] = []
         guard let frameMM = format.frameLengthMM else {
             // No fixed frame length: every long enough run of image between gaps is a frame.
-            for seg in runs(of: rows.map { $0 == .image }) where Double(seg.count) >= format.minFrameMM * pxPerMM {
+            let segments = runs(of: rows.map { $0 == .image }).filter { Double($0.count) >= format.minFrameMM * pxPerMM }
+            // One camera makes frames of one length. A frame that is longer than the others by a band
+            // of nearly bare film at its end took in fogged film (the start or end of the roll).
+            let typical = segments.map(\.count).sorted()[max(0, (segments.count - 1) / 2)]
+            let slack = Int((fogSlackMM * pxPerMM).rounded())
+            for var seg in segments {
+                let excess = seg.count - typical
+                if segments.count > 1, excess > slack {
+                    // The cut end of the film puts a row or two of shadow before the fog.
+                    func fog(_ ys: [Int]) -> Int {
+                        guard let first = ys.prefix(slack).firstIndex(where: { lo[$0] > fogFloor * base }) else { return 0 }
+                        return first + ys[first...].prefix { lo[$0] > fogFloor * base }.count
+                    }
+                    let head = fog(Array(seg)), tail = fog(seg.reversed())
+                    if head >= excess - slack { seg = (seg.lowerBound + min(head, excess + slack))..<seg.upperBound }
+                    else if tail >= excess - slack { seg = seg.lowerBound..<(seg.upperBound - min(tail, excess + slack)) }
+                }
                 result.append(frame(y0: Double(seg.lowerBound), y1: Double(seg.upperBound), x0: x0, x1: x1,
                                     strip: strip, base: base, partial: false, pxPerMM: pxPerMM, factor: factor,
                                     img: img, format: format))

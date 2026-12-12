@@ -83,6 +83,32 @@ final class RasterTests: XCTestCase {
 }
 
 final class FrameFinderTests: XCTestCase {
+    /// The start of a roll is often fogged: a band of film a little darker than base, with no gap
+    /// between it and the first picture. The other frames show how long a frame really is.
+    func testFoggedLeaderIsCutOffTheFirstFrame() {
+        let mm = FakeHolder.pxPerMM
+        let base: Float = 0.15
+        var img = FloatImage(width: 540, height: 1908, fill: 0)
+        func paint(_ rows: Range<Int>, _ value: (Int, Int) -> Float) {
+            for y in rows { for x in 22..<472 { img[x, y] = value(x, y) } }
+        }
+        let frame = Int((56 * mm).rounded()), gap = Int(6 * mm), fog = Int(9.5 * mm)
+        let starts = [200 + fog, 200 + fog + frame + gap, 200 + fog + 2 * (frame + gap)]
+        paint(160..<1890) { _, _ in 0.98 }
+        paint(198..<(starts[2] + frame + gap)) { _, _ in base }
+        paint(198..<200) { _, _ in 0.05 }               // the cut end of the film
+        paint(200..<starts[0]) { _, _ in base * 0.88 }  // fog
+        for s in starts {
+            paint(s..<(s + frame)) { x, y in 0.01 + 0.06 * Float((x * 7 + y * 3) % 10) / 10 }
+        }
+        let frames = FrameFinder.find(in: img, factor: 16, ppi: 3200, format: .bw120)
+        XCTAssertEqual(frames.count, 3)
+        for (f, s) in zip(frames, starts) {
+            XCTAssertEqual(Double(f.rect.y), Double(s * 16), accuracy: 48)
+            XCTAssertEqual(Double(f.rect.height), Double(frame * 16), accuracy: 96)
+        }
+    }
+
     /// Clear-base 120 film in the single wide window: three 6×6 frames with uneven gaps, a bare
     /// film edge along one side and a short tail of base before the open end of the window.
     func testFindsThreeSixBySixFramesOnClearBaseAndTrimsTheFilmEdge() {
