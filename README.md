@@ -36,7 +36,7 @@ a little and amplifies grain a little.
 |---|---|
 | B&W 35 mm (135) | working |
 | B&W medium format (120) | working (`--film bw120`), tried on 6×6 and 6×4.5; 6×7 not tried on real film yet |
-| Colour negative | not implemented yet |
+| Colour negative (C-41, ECN-2) | working (`--film color135`, `color120`), tried on one holder of 35 mm ECN-2 film; no infrared dust removal |
 
 ## Requirements
 
@@ -98,7 +98,7 @@ Load the next strips and run the same command again: frame numbering continues.
 | `--start N` | Number of the first frame in this holder, instead of continuing the roll. |
 | `--no-keep-raw` | Delete the raw holder scan after a successful conversion. |
 | `--raw-only` | Scan and keep the raw file, do not convert. |
-| `--film bw135\|bw120` | Film type: `bw135` (default) or `bw120` for medium format. On 120 a frame is whatever lies between two gaps, so 6×4.5, 6×6 and 6×7 need no separate setting; square frames are turned 180° (right for a twin-lens 6×6), other sizes 90° like 35 mm (right for a 6×4.5 folder held level). |
+| `--film bw135\|bw120\|color135\|color120` | Film type: `bw135` (default) or `bw120` for medium format; `color135` / `color120` for colour negatives, scanned as 48-bit RGB. On 120 a frame is whatever lies between two gaps, so 6×4.5, 6×6 and 6×7 need no separate setting; square frames are turned 180° (right for a twin-lens 6×6), other sizes 90° like 35 mm (right for a 6×4.5 folder held level). |
 | `--format tiff\|jpeg` | `tiff` (default) writes 16-bit masters for editing. `jpeg` writes finished 8-bit JPEGs about a tenth of the size and switches to `--tone normal` unless `--tone` is given. |
 
 ### Converting again
@@ -152,6 +152,11 @@ driver's own corrections (negscan switches all of them off).
 5. Density is measured relative to the film base, and the frame's density range is mapped to
    the output without clipping.
 6. The frame is written as an uncompressed 16-bit TIFF tagged Gray Gamma 2.2.
+
+Colour negatives go through the same steps once per channel. Each channel has its own film
+base, which removes the orange mask, and its own density scale, because the dye layers differ in
+contrast. Both are measured once for the whole holder, so all its frames share one colour
+balance and only brightness is fitted frame by frame. Output is 16-bit RGB tagged sRGB.
 
 ## Limitations
 

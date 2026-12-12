@@ -7,6 +7,8 @@ struct ScanRequest {
     var name: String
     /// x, y, width, height in the driver's measurement unit (centimetres on the V600); nil = whole holder.
     var area: [Double]?
+    /// RGB 48 bit instead of gray 16 bit.
+    var color = false
 }
 
 enum ScannerError: Error, CustomStringConvertible {
@@ -111,7 +113,12 @@ final class ScannerSession: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
             startScan(scanner, functionalUnit, request)
         } else {
             report(functionalUnit)
-            result = .success(nil)
+            functionalUnit.pixelDataType = .RGB
+            functionalUnit.bitDepth = .depth16Bits
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.logFeatures(functionalUnit, mode: "колір")
+                self?.result = .success(nil)
+            }
         }
     }
 
@@ -120,11 +127,19 @@ final class ScannerSession: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         log(String(format: "область слайд-модуля: %.2f × %.2f %@", fu.physicalSize.width, fu.physicalSize.height, unit))
         log("оптична роздільна здатність: \(fu.nativeXResolution) ppi")
         log("бітність: \(fu.supportedBitDepths.map(String.init).joined(separator: ", "))")
+        logFeatures(fu, mode: "сірий")
+    }
+
+    /// The driver offers a different set of corrections for colour, so both are worth seeing.
+    private func logFeatures(_ fu: ICScannerFunctionalUnit, mode: String) {
         for f in fu.vendorFeatures ?? [] {
+            let name = "\(mode): корекція «\(f.humanReadableName ?? "?")» [\(f.internalName ?? "?")]"
             if let e = f as? ICScannerFeatureEnumeration {
-                log("корекція «\(f.humanReadableName ?? "?")»: \(e.currentValue)")
+                log("\(name): \(e.currentValue) з \(e.values)")
             } else if let b = f as? ICScannerFeatureBoolean {
-                log("корекція «\(f.humanReadableName ?? "?")»: \(b.value ? "увімкнено" : "вимкнено")")
+                log("\(name): \(b.value ? "увімкнено" : "вимкнено")")
+            } else {
+                log("\(name): \(type(of: f))")
             }
         }
     }
@@ -146,7 +161,7 @@ final class ScannerSession: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
             return
         }
         disableVendorFeatures(fu)
-        fu.pixelDataType = .gray
+        fu.pixelDataType = r.color ? .RGB : .gray
         fu.bitDepth = .depth16Bits
         fu.resolution = r.resolution
         if let a = r.area {
@@ -158,7 +173,7 @@ final class ScannerSession: NSObject, ICDeviceBrowserDelegate, ICScannerDeviceDe
         s.downloadsDirectory = r.directory
         s.documentName = r.name
         s.documentUTI = "public.tiff"
-        log("сканую: \(fu.resolution) ppi, сірий 16 біт, один прохід…")
+        log("сканую: \(fu.resolution) ppi, \(r.color ? "колір 48 біт" : "сірий 16 біт"), один прохід…")
         s.requestScan()
         progressTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             guard let self, let u = self.scanner?.selectedFunctionalUnit, u.scanInProgress else { return }

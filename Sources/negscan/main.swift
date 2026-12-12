@@ -6,7 +6,7 @@ negscan — сканування і конвертація негативів н
 
   negscan scan --roll НАЗВА [--out ПАПКА] [--res 3200] [--sharpen off|low|medium|high]
                [--tone flat|normal] [--format tiff|jpeg]
-               [--start N] [--film bw135|bw120] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
+               [--start N] [--film bw135|bw120|color135|color120] [--no-keep-raw] [--raw-only] [--area x,y,ш,в]
       Сканує всю рамку одним проходом і розкладає на кадри.
       Результат: ПАПКА/НАЗВА/НАЗВА_NN.tif, сирий скан у ПАПКА/НАЗВА/raw/.
       ПАПКА за замовчуванням — ~/Pictures/scan.
@@ -15,6 +15,8 @@ negscan — сканування і конвертація негативів н
       --format jpeg: готові 8-бітні JPEG замість 16-бітних TIFF (у ~10 разів менші, запасу
       для обробки мало); якщо --tone не вказано, вмикає --tone normal.
       --film bw135 (типово) — вузька ч/б плівка; bw120 — ч/б середній формат (6×4,5, 6×6, 6×7).
+      color135, color120 — кольоровий негатив (C-41, ECN-2): скан у кольорі 48 біт, маска плівки
+      знімається сама, баланс кольору однаковий для всіх кадрів рамки.
       --no-keep-raw видаляє сирий скан (~565 МБ) після успішної конвертації;
       переробити ці кадри через convert потім буде неможливо.
 
@@ -197,6 +199,7 @@ case "scan":
     guard let roll = args.values["--roll"], !roll.isEmpty, !roll.contains("/") else {
         die("вкажіть --roll НАЗВА (без «/»)\n\n" + usage)
     }
+    let color = args.film?.hasPrefix("color") ?? false
     if let f = args.film, FilmFormat.named(f) == nil { die("\(PipelineError.unsupportedFilm(f))") }
     guard !(args.flags.contains("--raw-only") && args.flags.contains("--no-keep-raw")) else {
         die("--raw-only і --no-keep-raw разом не мають сенсу: скан було б одразу видалено")
@@ -222,7 +225,7 @@ case "scan":
     }
     let name = "holder-" + String(format: "%02d", (taken.max() ?? 0) + 1)
     let t0 = Date()
-    let request = ScanRequest(resolution: res, directory: rawDir, name: name, area: area)
+    let request = ScanRequest(resolution: res, directory: rawDir, name: name, area: area, color: color)
     switch ScannerSession(request: request, log: say).run() {
     case .failure(let e):
         die(e.description)

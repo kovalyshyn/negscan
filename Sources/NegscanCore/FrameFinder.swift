@@ -33,8 +33,8 @@ public struct FilmFormat {
 
     public static func named(_ name: String) -> FilmFormat? {
         switch name {
-        case "bw135": return .bw135
-        case "bw120": return .bw120
+        case "bw135", "color135": return .bw135
+        case "bw120", "color120": return .bw120
         default: return nil
         }
     }

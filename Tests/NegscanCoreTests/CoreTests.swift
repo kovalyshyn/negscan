@@ -1,6 +1,6 @@
 import ImageIO
 import XCTest
-import NegscanCore
+@testable import NegscanCore
 
 /// Synthetic holder at the scale the pipeline uses for frame finding: 3200 ppi shrunk 16×.
 struct FakeHolder {
@@ -464,7 +464,84 @@ final class RealScanTests: XCTestCase {
 
     func testUnsupportedFilmIsRefused() {
         let opts = ConvertOptions(rawURL: Self.rawURL, rollDir: FileManager.default.temporaryDirectory,
-                                  roll: "roll", film: "color135")
+                                  roll: "roll", film: "slide135")
         XCTAssertThrowsError(try Pipeline.convert(opts))
+    }
+}
+
+final class ColorNegativeTests: XCTestCase {
+    static let bases: [Float] = [0.57, 0.15, 0.08]
+    /// The dye layers differ in contrast: the same exposure gives a different density in each channel.
+    static let gammas: [Float] = [0.7, 0.75, 1.0]
+    static let frames = [Rect(x: 20 * 16, y: 100 * 16, width: 260 * 16, height: 250 * 16),
+                         Rect(x: 20 * 16, y: 370 * 16, width: 260 * 16, height: 250 * 16)]
+
+    /// One strip at finder scale: orange base with two frames of a neutral grey ramp, exposure 0.05…1 across.
+    static func planes() -> [FloatImage] {
+        (0..<3).map { c in
+            var img = FloatImage(width: 300, height: 700, fill: 0)
+            for y in 60..<660 {
+                for x in 20..<280 {
+                    let inFrame = (100..<350).contains(y) || (370..<620).contains(y)
+                    let exposure = 0.05 + 0.95 * Float(x - 20) / 259
+                    img[x, y] = inFrame ? bases[c] * pow(10, -gammas[c] * exposure) : bases[c]
+                }
+            }
+            return img
+        }
+    }
+
+    func testBaseAndWhiteAreMeasuredPerChannel() {
+        let planes = Self.planes()
+        for c in 0..<3 {
+            let base = ColorNegative.base(planes[c], frames: Self.frames, factor: 16, pxPerMM: FakeHolder.pxPerMM)
+            XCTAssertEqual(try XCTUnwrap(base), Self.bases[c], accuracy: Self.bases[c] * 0.02)
+            let white = ColorNegative.white(planes[c], frames: Self.frames.map { ($0, Self.bases[c]) }, factor: 16)
+            XCTAssertEqual(white, Self.gammas[c], accuracy: 0.02)
+        }
+    }
+
+    func testNeutralGreyOnOrangeFilmComesOutNeutral() {
+        let planes = Self.planes()
+        // A mid-grey patch: after dividing by the channel whites all three channels must agree.
+        let scaled = (0..<3).map { c -> Float in
+            let white = ColorNegative.white(planes[c], frames: Self.frames.map { ($0, Self.bases[c]) }, factor: 16)
+            return log10(Self.bases[c] / planes[c][150, 200]) / white
+        }
+        XCTAssertEqual(scaled[0], scaled[1], accuracy: 0.01)
+        XCTAssertEqual(scaled[1], scaled[2], accuracy: 0.01)
+        XCTAssertEqual(scaled[1], 0.5, accuracy: 0.05)
+    }
+
+    func testOnePairOfPointsServesAllChannels() {
+        let a = FloatImage(width: 4, height: 4, pixels: (0..<16).map { 0.1 + Float($0) * 0.02 })
+        let b = FloatImage(width: 4, height: 4, pixels: (0..<16).map { 0.3 + Float($0) * 0.04 })
+        let flat = ColorNegative.points([a, b, a], tone: .flat)
+        XCTAssertLessThanOrEqual(flat.black, 0.1)
+        XCTAssertGreaterThanOrEqual(flat.white, 0.9)
+        let normal = ColorNegative.points([a, b, a], tone: .normal)
+        XCTAssertEqual(normal.black, 0)
+    }
+
+    func testRGBTIFFRoundTripKeepsChannelsApart() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("negscan-\(UUID().uuidString).tif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let planes: [[UInt16]] = [(0..<12).map { UInt16($0 * 1000) }, (0..<12).map { UInt16(20000 + $0) },
+                                  (0..<12).map { UInt16(65535 - $0 * 3) }]
+        try TIFFIO.write16(planes, width: 4, height: 3, ppi: 3200, to: url)
+        let back = try TIFFIO.readPlanes16(url)
+        XCTAssertEqual(back.count, 3)
+        XCTAssertEqual(back.map(\.pixels), planes)
+        XCTAssertEqual(back[0].ppi, 3200, accuracy: 0.5)
+        XCTAssertThrowsError(try TIFFIO.readGray16(url))
+    }
+
+    func testFilmMustMatchTheScan() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("negscan-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let raw = dir.appendingPathComponent("holder-01.tiff")
+        try TIFFIO.write16([[0, 0, 0, 0]], width: 2, height: 2, ppi: 3200, to: raw)
+        XCTAssertThrowsError(try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: dir, roll: "r", film: "color135")))
     }
 }

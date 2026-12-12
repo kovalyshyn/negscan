@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 public enum OutputFormat: String {
@@ -42,11 +43,15 @@ public struct ConvertOptions {
 
 public enum PipelineError: Error, CustomStringConvertible {
     case unsupportedFilm(String)
+    case wrongScan(film: String, color: Bool)
 
     public var description: String {
         switch self {
         case .unsupportedFilm(let f):
-            return "тип плівки «\(f)» ще не реалізовано; зараз працюють bw135 і bw120"
+            return "невідомий тип плівки «\(f)»; є bw135, bw120, color135, color120"
+        case .wrongScan(let film, let color):
+            return color ? "це кольоровий скан, а вказано --film \(film); потрібен color135 або color120"
+                         : "це сірий скан, а вказано --film \(film); кольорову плівку треба сканувати з --film \(film)"
         }
     }
 }
@@ -60,22 +65,27 @@ public enum Pipeline {
     @discardableResult
     public static func convert(_ o: ConvertOptions) throws -> HolderManifest {
         let previous = HolderManifest.load(forRaw: o.rawURL)
-        let film = o.film ?? previous?.film ?? "bw135"
-        guard let format = FilmFormat.named(film) else { throw PipelineError.unsupportedFilm(film) }
         let fm = FileManager.default
         o.log("читаю \(o.rawURL.lastPathComponent)…")
-        var raw = try TIFFIO.readGray16(o.rawURL)
-        if raw.ppi <= 0 { raw.ppi = 3200 }
+        var planes = try TIFFIO.readPlanes16(o.rawURL)
+        let color = planes.count == 3
+        let film = o.film ?? previous?.film ?? (color ? "color135" : "bw135")
+        guard let format = FilmFormat.named(film) else { throw PipelineError.unsupportedFilm(film) }
+        guard film.hasPrefix("color") == color else { throw PipelineError.wrongScan(film: film, color: color) }
+        let ppi = planes[0].ppi > 0 ? planes[0].ppi : 3200
+        for i in planes.indices { planes[i].ppi = ppi }
+        let (rawWidth, rawHeight) = (planes[0].width, planes[0].height)
 
         // Look for frames at roughly 200 ppi: plenty for geometry, quick to analyse.
-        let factor = max(1, Int((raw.ppi / 200).rounded()))
-        let small = Tone.downsampledLinear(raw, factor: factor)
-        let found = FrameFinder.find(in: small, factor: factor, ppi: raw.ppi, format: format)
+        let factor = max(1, Int((ppi / 200).rounded()))
+        let smalls = planes.map { Tone.downsampledLinear($0, factor: factor) }
+        // Green carries the most picture contrast on colour film.
+        let found = FrameFinder.find(in: smalls[color ? 1 : 0], factor: factor, ppi: ppi, format: format)
 
         try fm.createDirectory(at: o.rollDir, withIntermediateDirectories: true)
         let existing = (try? fm.contentsOfDirectory(atPath: o.rollDir.path)) ?? []
         let first = Numbering.firstNumber(start: o.start, previous: previous, existingFiles: existing, roll: o.roll)
-        var manifest = HolderManifest(raw: o.rawURL.lastPathComponent, film: film, ppi: raw.ppi,
+        var manifest = HolderManifest(raw: o.rawURL.lastPathComponent, film: film, ppi: ppi,
                                       sharpen: o.sharpen.rawValue, firstNumber: first, frames: [],
                                       tone: o.tone.rawValue)
         let metadata = o.metadata.merged(over: previous?.metadata)
@@ -91,46 +101,73 @@ public enum Pipeline {
         try fm.createDirectory(at: thumbDir, withIntermediateDirectories: true)
         var thumbs: [String: String] = [:]
 
+        // Colour: film base per strip and channel, and one density scale per channel for the whole holder.
+        var bases: [Int: [Float]] = [:]
+        var whites: [Float] = [1]
+        if color {
+            let pxPerMM = ppi / 25.4 / Double(factor)
+            for strip in Set(found.map(\.strip)) {
+                let rects = found.filter { $0.strip == strip }.map(\.rect)
+                bases[strip] = smalls.map {
+                    ColorNegative.base($0, frames: rects, factor: factor, pxPerMM: pxPerMM) ?? found[0].baseT
+                }
+            }
+            whites = (0..<3).map { c in
+                ColorNegative.white(smalls[c], frames: found.map { ($0.rect, bases[$0.strip]![c]) }, factor: factor)
+            }
+            for (strip, b) in bases.sorted(by: { $0.key < $1.key }) {
+                o.log(String(format: "  смужка %d: основа плівки R %.3f  G %.3f  B %.3f", strip + 1, b[0], b[1], b[2]))
+            }
+            o.log(String(format: "  щільність найсвітлішого в рамці: R %.2f  G %.2f  B %.2f", whites[0], whites[1], whites[2]))
+        }
+
         for (i, frame) in found.enumerated() {
             let number = first + i
             let name = Numbering.fileName(roll: o.roll, number: number, ext: o.format.ext)
-            let padded = frame.rect.padded(sharpenPad, within: raw.width, raw.height)
-            var t = Tone.linear(raw, rect: padded)
-            t = Sharpen.apply(o.sharpen, to: t, ppi: raw.ppi)
-            t = t.cropped(Rect(x: frame.rect.x - padded.x, y: frame.rect.y - padded.y,
-                               width: frame.rect.width, height: frame.rect.height))
-            let density = Invert.density(t, baseT: frame.baseT)
-            let (black, white) = Invert.points(density, tone: o.tone)
-            let positive = Invert.positive(density, black: black, white: white, tone: o.tone)
-            let turned: (pixels: [UInt16], width: Int, height: Int)
-            switch format.turn(frameLengthMM: Double(frame.rect.height) / raw.ppi * 25.4) {
-            case .counterClockwise:
-                turned = Rotate.counterClockwise(positive.pixels, width: positive.width, height: positive.height)
-            case .half:
-                turned = Rotate.half(positive.pixels, width: positive.width, height: positive.height)
+            let padded = frame.rect.padded(sharpenPad, within: rawWidth, rawHeight)
+            let inner = Rect(x: frame.rect.x - padded.x, y: frame.rect.y - padded.y,
+                             width: frame.rect.width, height: frame.rect.height)
+            // Density above film base per channel; colour channels are brought to one scale.
+            let densities: [FloatImage] = planes.indices.map { c in
+                var t = Tone.linear(planes[c], rect: padded)
+                t = Sharpen.apply(o.sharpen, to: t, ppi: ppi).cropped(inner)
+                var d = Invert.density(t, baseT: color ? bases[frame.strip]![c] : frame.baseT)
+                if color { d.pixels = vDSP.multiply(1 / whites[c], d.pixels) }
+                return d
+            }
+            let (black, white) = color ? ColorNegative.points(densities, tone: o.tone)
+                                       : Invert.points(densities[0], tone: o.tone)
+            let positives = densities.map { Invert.positive($0, black: black, white: white, tone: o.tone) }
+            let turn = format.turn(frameLengthMM: Double(frame.rect.height) / ppi * 25.4)
+            var turned: [[UInt16]] = []
+            var (width, height) = (0, 0)
+            for p in positives {
+                let r = turn == .half ? Rotate.half(p.pixels, width: p.width, height: p.height)
+                                      : Rotate.counterClockwise(p.pixels, width: p.width, height: p.height)
+                turned.append(r.pixels)
+                (width, height) = (r.width, r.height)
             }
             let url = o.rollDir.appendingPathComponent(name)
             switch o.format {
             case .tiff:
-                try TIFFIO.writeGray16(turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
-                                       metadata: manifest.metadata, to: url)
+                try TIFFIO.write16(turned, width: width, height: height, ppi: ppi, metadata: manifest.metadata, to: url)
             case .jpeg:
-                try TIFFIO.writeJPEG(from: turned.pixels, width: turned.width, height: turned.height, ppi: raw.ppi,
+                try TIFFIO.writeJPEG(from: turned, width: width, height: height, ppi: ppi,
                                      metadata: manifest.metadata, to: url)
             }
 
             let thumbName = (name as NSString).deletingPathExtension + ".jpg"
-            let thumb = thumbnail(turned.pixels, width: turned.width, height: turned.height)
-            try TIFFIO.writeJPEG8(thumb.pixels, width: thumb.width, height: thumb.height,
+            let thumbs8 = turned.map { thumbnail($0, width: width, height: height) }
+            try TIFFIO.writeJPEG8(thumbs8.map(\.pixels), width: thumbs8[0].width, height: thumbs8[0].height,
                                   to: thumbDir.appendingPathComponent(thumbName))
             thumbs[name] = "thumbs/" + thumbName
 
+            let low = positives.map(\.clippedLowPct).reduce(0, +) / Double(positives.count)
+            let high = positives.map(\.clippedHighPct).reduce(0, +) / Double(positives.count)
             manifest.frames.append(FrameRecord(number: number, file: name, rect: frame.rect, partial: frame.partial,
-                                               black: black, white: white,
-                                               clippedLowPct: positive.clippedLowPct,
-                                               clippedHighPct: positive.clippedHighPct))
-            o.log(String(format: "  %@  %d×%d  обрізано %.3f%%%@", name, turned.width, turned.height,
-                         positive.clippedLowPct + positive.clippedHighPct, frame.partial ? "  (неповний кадр)" : ""))
+                                               black: black, white: white, clippedLowPct: low, clippedHighPct: high))
+            o.log(String(format: "  %@  %d×%d  обрізано %.3f%%%@", name, width, height, low + high,
+                         frame.partial ? "  (неповний кадр)" : ""))
         }
 
         // Only meaningful when the earlier run wrote into this same roll.
