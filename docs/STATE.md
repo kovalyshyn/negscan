@@ -126,6 +126,10 @@ Swift, один бінарник, без сторонніх залежносте
 | `spike/out/full3200.tiff` | реальний сирий скан 135 (поза git); на ньому працює один з автотестів, без файлу тест пропускається |
 | `spike/out/bw120-test/raw/holder-01.tiff` | реальний сирий скан 120, три кадри 6×6 (поза git) |
 | `spike/out/bw645-test/raw/holder-01.tiff` | реальний сирий скан 120, чотири кадри 6×4,5 (поза git) |
+| `spike/out/color135-ecn2/raw/holder-01.tiff` | кольоровий 135, ECN-2, 12 кадрів (поза git) |
+| `spike/out/color120-c41/raw/holder-01.tiff` | кольоровий 120, CineStill 400D, три кадри 6×6 із засвіченим початком плівки (поза git) |
+| `spike/out/phoenix2/raw/holder-01.tiff` | Harman Phoenix II 135, пурпурна основа, 12 кадрів (поза git) |
+| `spike/out/cs50d-ice/raw/` | CineStill 50D 135 з інфрачервоним проходом (`holder-01-ir.tiff`) для `--ice` (поза git) |
 
 ## Зібрати заново
 
