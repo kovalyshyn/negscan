@@ -592,3 +592,100 @@ final class ColorNegativeTests: XCTestCase {
         XCTAssertThrowsError(try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: dir, roll: "r", film: "color135")))
     }
 }
+
+final class DustTests: XCTestCase {
+    static let size = 400
+    static let specks = [(60, 70), (130, 300), (210, 150), (300, 90), (340, 330), (90, 220), (250, 260), (180, 40)]
+
+    /// A smooth picture with dust on it, and the infrared pass of the same area: even film with the
+    /// same dust, displaced by (dx, dy) and embedded in a larger scan at `origin`.
+    static func scene(dx: Int, dy: Int, origin: Int = 40) -> (planes: [FloatImage], clean: [FloatImage], infrared: Raw16, rect: Rect) {
+        let n = size
+        var clean = FloatImage(width: n, height: n, fill: 0)
+        for y in 0..<n { for x in 0..<n { clean[x, y] = 0.2 + 0.3 * Float(x) / Float(n) + 0.1 * Float(y) / Float(n) } }
+        var dusty = clean
+        let full = n + 2 * origin
+        var ir = [UInt16](repeating: 58000, count: full * full)
+        for (sx, sy) in specks {
+            for y in (sy - 2)...(sy + 2) {
+                for x in (sx - 3)...(sx + 3) {
+                    dusty[x, y] = 0.01
+                    ir[(origin + y + dy) * full + origin + x + dx] = 9000
+                }
+            }
+        }
+        let scale: [Float] = [1, 0.5, 0.3]
+        func channels(_ img: FloatImage) -> [FloatImage] {
+            scale.map { k in FloatImage(width: n, height: n, pixels: img.pixels.map { $0 * k }) }
+        }
+        return (channels(dusty), channels(clean), Raw16(width: full, height: full, pixels: ir, ppi: 3200),
+                Rect(x: origin, y: origin, width: n, height: n))
+    }
+
+    func testDustIsFoundThroughTheOffsetBetweenPassesAndFilledIn() throws {
+        var s = Self.scene(dx: 6, dy: -4)
+        let r = try Dust.clean(&s.planes, infrared: s.infrared, rect: s.rect).get()
+        XCTAssertEqual(r.dx, 6, accuracy: 0.6)
+        XCTAssertEqual(r.dy, -4, accuracy: 0.6)
+        XCTAssertGreaterThan(r.fraction, 0.001)
+        XCTAssertLessThan(r.fraction, 0.01)
+        for c in 0..<3 {
+            for (x, y) in Self.specks {
+                XCTAssertEqual(s.planes[c][x, y], s.clean[c][x, y], accuracy: 0.02)
+            }
+            // Away from the dust nothing is touched.
+            XCTAssertEqual(s.planes[c][200, 200], s.clean[c][200, 200])
+        }
+    }
+
+    func testFrameWithNothingToAlignByIsLeftAlone() {
+        var s = Self.scene(dx: 0, dy: 0)
+        let before = s.planes
+        let blank = Raw16(width: s.infrared.width, height: s.infrared.height,
+                          pixels: [UInt16](repeating: 58000, count: s.infrared.pixels.count), ppi: 3200)
+        XCTAssertEqual(Dust.clean(&s.planes, infrared: blank, rect: s.rect), .failure(.noMatch))
+        XCTAssertEqual(s.planes[0].pixels, before[0].pixels)
+    }
+
+    /// Silver film is opaque to infrared: the whole picture shows up in the pass, not the dust.
+    func testInfraredThatShowsThePictureIsRefused() {
+        var s = Self.scene(dx: 0, dy: 0)
+        var ir = s.infrared
+        let full = ir.width
+        for y in 0..<full { for x in 0..<full where (x / 40 + y / 40) % 2 == 0 { ir.pixels[y * full + x] = 20000 } }
+        for c in 0..<3 {
+            for y in 0..<Self.size {
+                for x in 0..<Self.size where ((x + s.rect.x) / 40 + (y + s.rect.y) / 40) % 2 == 0 { s.planes[c][x, y] *= 0.4 }
+            }
+        }
+        let before = s.planes
+        guard case .failure(.tooMuch(let f)) = Dust.clean(&s.planes, infrared: ir, rect: s.rect) else {
+            return XCTFail("expected a refusal")
+        }
+        XCTAssertGreaterThan(f, 0.2)
+        XCTAssertEqual(s.planes[0].pixels, before[0].pixels)
+    }
+
+    func testFillWorksInwardsFromCleanNeighbours() {
+        var img = FloatImage(width: 9, height: 9, fill: 0.5)
+        var mask = [Bool](repeating: false, count: 81)
+        for y in 2...6 { for x in 2...6 { img[x, y] = 0; mask[y * 9 + x] = true } }
+        var planes = [img]
+        Dust.fill(&planes, mask: mask)
+        XCTAssertEqual(planes[0][4, 4], 0.5, accuracy: 1e-4)
+    }
+
+    func testInfraredNeedsColourFilm() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let raw = dir.appendingPathComponent("holder-01.tiff"), ir = dir.appendingPathComponent("holder-01-ir.tiff")
+        let pixels = [UInt16](repeating: 30000, count: 64 * 64)
+        try TIFFIO.writeGray16(pixels, width: 64, height: 64, ppi: 3200, to: raw)
+        try TIFFIO.writeGray16(pixels, width: 64, height: 64, ppi: 3200, to: ir)
+        XCTAssertThrowsError(try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: dir, roll: "t", film: "bw135",
+                                                                 infraredURL: ir))) {
+            guard case PipelineError.infraredNeedsColour = $0 else { return XCTFail("\($0)") }
+        }
+    }
+}

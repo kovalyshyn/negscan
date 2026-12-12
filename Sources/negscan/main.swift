@@ -54,7 +54,7 @@ struct Arguments {
     static let valueOptions: Set<String> = ["--roll", "--out", "--res", "--sharpen", "--start", "--film", "--area",
                                             "--date", "--iso", "--make", "--model", "--focal", "--fnumber",
                                             "--exposure", "--camera", "--lens", "--tone", "--format"]
-    static let flagOptions: Set<String> = ["--raw-only", "--no-keep-raw"]
+    static let flagOptions: Set<String> = ["--raw-only", "--ice", "--no-keep-raw"]
 
     init(_ args: [String]) {
         var i = 0
@@ -148,14 +148,28 @@ struct Arguments {
     }
 }
 
+/// The infrared pass of a holder lies next to its raw scan: holder-01.tiff → holder-01-ir.tiff.
+func infraredURL(forRaw raw: URL) -> URL {
+    raw.deletingLastPathComponent()
+        .appendingPathComponent(raw.deletingPathExtension().lastPathComponent + "-ir.tiff")
+}
+
 /// Returns the number of frames written.
 @discardableResult
 func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) -> Int {
     let t0 = Date()
+    var infrared: URL? = nil
+    if args.flags.contains("--ice") {
+        let url = infraredURL(forRaw: raw)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            die("--ice: поруч із сирим сканом немає інфрачервоного проходу \(url.lastPathComponent); його знімає negscan scan --ice")
+        }
+        infrared = url
+    }
     do {
         let m = try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: rollDir, roll: roll, film: args.film, format: args.format,
                                                     sharpen: args.sharpen, tone: args.tone, start: args.start,
-                                                    metadata: args.metadata, log: say))
+                                                    metadata: args.metadata, infraredURL: infrared, log: say))
         say(String(format: "готово: %d кадрів у %@ (обробка %.0f с)", m.frames.count, rollDir.path,
                    Date().timeIntervalSince(t0)))
         return m.frames.count

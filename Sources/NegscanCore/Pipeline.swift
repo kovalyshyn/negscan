@@ -23,11 +23,13 @@ public struct ConvertOptions {
     public var start: Int?
     /// Shooting data to embed; fields left nil are taken from the previous run of the same raw.
     public var metadata: FrameMetadata
+    /// Infrared pass of the same holder; when given, dust and scratches are removed (colour film only).
+    public var infraredURL: URL?
     public var log: (String) -> Void
 
     public init(rawURL: URL, rollDir: URL, roll: String, film: String? = nil, format: OutputFormat = .tiff,
                 sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
-                start: Int? = nil, metadata: FrameMetadata = FrameMetadata(), log: @escaping (String) -> Void = { _ in }) {
+                start: Int? = nil, metadata: FrameMetadata = FrameMetadata(), infraredURL: URL? = nil, log: @escaping (String) -> Void = { _ in }) {
         self.rawURL = rawURL
         self.rollDir = rollDir
         self.roll = roll
@@ -37,6 +39,7 @@ public struct ConvertOptions {
         self.tone = tone
         self.start = start
         self.metadata = metadata
+        self.infraredURL = infraredURL
         self.log = log
     }
 }
@@ -44,11 +47,14 @@ public struct ConvertOptions {
 public enum PipelineError: Error, CustomStringConvertible {
     case unsupportedFilm(String)
     case wrongScan(film: String, color: Bool)
+    case infraredNeedsColour
 
     public var description: String {
         switch self {
         case .unsupportedFilm(let f):
             return "невідомий тип плівки «\(f)»; є bw135, bw120, color135, color120"
+        case .infraredNeedsColour:
+            return "--ice працює лише з кольоровою плівкою: срібло ч/б плівки не пропускає інфрачервоне світло"
         case .wrongScan(let film, let color):
             return color ? "це кольоровий скан, а вказано --film \(film); потрібен color135 або color120"
                          : "це сірий скан, а вказано --film \(film); кольорову плівку треба сканувати з --film \(film)"
@@ -72,6 +78,11 @@ public enum Pipeline {
         let film = o.film ?? previous?.film ?? (color ? "color135" : "bw135")
         guard let format = FilmFormat.named(film) else { throw PipelineError.unsupportedFilm(film) }
         guard film.hasPrefix("color") == color else { throw PipelineError.wrongScan(film: film, color: color) }
+        guard color || o.infraredURL == nil else { throw PipelineError.infraredNeedsColour }
+        let infrared = try o.infraredURL.map { url -> Raw16 in
+            o.log("читаю \(url.lastPathComponent)…")
+            return try TIFFIO.readGray16(url)
+        }
         let ppi = planes[0].ppi > 0 ? planes[0].ppi : 3200
         for i in planes.indices { planes[i].ppi = ppi }
         let (rawWidth, rawHeight) = (planes[0].width, planes[0].height)
@@ -126,9 +137,21 @@ public enum Pipeline {
             let inner = Rect(x: frame.rect.x - padded.x, y: frame.rect.y - padded.y,
                              width: frame.rect.width, height: frame.rect.height)
             // Density above film base per channel; colour channels are brought to one scale.
+            var linear = planes.map { Tone.linear($0, rect: padded) }
+            var dust = ""
+            if let infrared {
+                // Before sharpening, which would smear every speck into its surroundings.
+                switch Dust.clean(&linear, infrared: infrared, rect: padded) {
+                case .success(let r):
+                    dust = String(format: "  пил %.2f%%", r.fraction * 100)
+                case .failure(.noMatch):
+                    dust = "  пил не прибрано: ІЧ-прохід не вдалося сумістити з кадром"
+                case .failure(.tooMuch(let f)):
+                    dust = String(format: "  пил не прибрано: ІЧ-прохід позначив %.0f%% кадру, це не схоже на пил", f * 100)
+                }
+            }
             let densities: [FloatImage] = planes.indices.map { c in
-                var t = Tone.linear(planes[c], rect: padded)
-                t = Sharpen.apply(o.sharpen, to: t, ppi: ppi).cropped(inner)
+                let t = Sharpen.apply(o.sharpen, to: linear[c], ppi: ppi).cropped(inner)
                 var d = Invert.density(t, baseT: color ? bases[frame.strip]![c] : frame.baseT)
                 if color { d.pixels = vDSP.multiply(1 / whites[c], d.pixels) }
                 return d
@@ -165,7 +188,7 @@ public enum Pipeline {
             manifest.frames.append(FrameRecord(number: number, file: name, rect: frame.rect, partial: frame.partial,
                                                black: black, white: white, clippedLowPct: low, clippedHighPct: high))
             o.log(String(format: "  %@  %d×%d  обрізано %.3f%%%@", name, width, height, low + high,
-                         frame.partial ? "  (неповний кадр)" : ""))
+                         frame.partial ? "  (неповний кадр)" : "") + dust)
         }
 
         // Only meaningful when the earlier run wrote into this same roll.
