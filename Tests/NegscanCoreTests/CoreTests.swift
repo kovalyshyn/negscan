@@ -141,6 +141,39 @@ final class FrameFinderTests: XCTestCase {
         }
     }
 
+    /// Underexposed frames: one end of a frame is as clear as bare film and merges with the gap,
+    /// and the side of a frame is nearly as clear as the film edge. The full frame between them
+    /// shows the real length.
+    func testThinFramesKeepTheirFullLengthAndWidth() {
+        let mm = FakeHolder.pxPerMM
+        let base: Float = 0.65
+        var img = FloatImage(width: 540, height: 1908, fill: 0)
+        func paint(_ rows: Range<Int>, _ cols: Range<Int> = 22..<472, _ value: (Int, Int) -> Float) {
+            for y in rows { for x in cols { img[x, y] = value(x, y) } }
+        }
+        let frame = Int((57 * mm).rounded()), gap = Int(4 * mm), lost = Int(18 * mm)
+        let starts = [210, 210 + frame + gap, 210 + 2 * (frame + gap)]
+        paint(160..<1890) { _, _ in 0.98 }
+        paint(200..<(starts[2] + frame + gap)) { _, _ in base }
+        let picture: (Int, Int) -> Float = { x, y in 0.1 + 0.3 * Float((x * 7 + y * 3) % 10) / 10 }
+        // Thin frames: 0.9 of base over most of each row, darker only in a part of the length.
+        let thin: (Int, Int) -> Float = { x, y in base * (y % 9 == 0 ? 0.7 : 0.9) }
+        paint((starts[0] + lost)..<(starts[0] + frame), 22..<472, picture)   // its first 18 mm are clear
+        paint(starts[1]..<(starts[1] + frame), 22..<472, picture)
+        paint(starts[2]..<(starts[2] + frame - lost), 22..<472, picture)     // its last 18 mm are clear
+        for s in [starts[0] + lost, starts[1], starts[2]] {
+            paint(s..<(s + frame - lost), 30..<60, thin)           // a thin side next to a 1 mm film edge
+        }
+        for s in starts { paint(s..<(s + frame), 22..<30) { _, _ in base * 0.96 } }
+        let frames = FrameFinder.find(in: img, factor: 16, ppi: 3200, format: .bw120)
+        XCTAssertEqual(frames.count, 3)
+        for (f, s) in zip(frames, starts) {
+            XCTAssertEqual(Double(f.rect.y), Double(s * 16), accuracy: 64)
+            XCTAssertEqual(Double(f.rect.height), Double(frame * 16), accuracy: 96)
+            XCTAssertEqual(Double(f.rect.x), 30 * 16 + 0.4 * mm * 16, accuracy: 20)
+        }
+    }
+
     func testFindsSixPlusOneFramesInShootingOrder() {
         var h = FakeHolder()
         // Strip A: six frames separated by base-level gaps.

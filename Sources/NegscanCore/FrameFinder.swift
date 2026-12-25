@@ -63,8 +63,13 @@ public enum FrameFinder {
     /// A row counts as bare film only if even its darkest part is this close to base level.
     static let gapFloor: Float = 0.94
     static let maxSideTrimMM = 3.0
-    /// The film edge reads a little under base (0.92–0.97 of it); no picture is this thin all along its side.
-    static let sideFloor: Float = 0.8
+    /// The film edge reads a little under base (0.92–0.97 of it) all the way along. An underexposed frame
+    /// comes just as close for most of its side, but not for all of it, so the darkest part decides.
+    static let sideFloor: Float = 0.92
+    /// A frame this much shorter than the longest one on the holder lost a thin end to the gap beside it.
+    static let shortFrameShare = 0.55
+    static let defaultGapMM = 3.0
+    static let maxGapMM = 8.0
     static let lengthToleranceMM = 1.5
     /// Fogged film at the roll's start reads 0.88 of base: too dark for a gap, too even and thin for a picture.
     static let fogFloor: Float = 0.8
@@ -148,6 +153,7 @@ public enum FrameFinder {
             // of nearly bare film at its end took in fogged film (the start or end of the roll).
             let typical = segments.map(\.count).sorted()[max(0, (segments.count - 1) / 2)]
             let slack = Int((fogSlackMM * pxPerMM).rounded())
+            var kept: [Range<Int>] = []
             for var seg in segments {
                 let excess = seg.count - typical
                 if segments.count > 1, excess > slack {
@@ -160,9 +166,23 @@ public enum FrameFinder {
                     if head >= excess - slack { seg = (seg.lowerBound + min(head, excess + slack))..<seg.upperBound }
                     else if tail >= excess - slack { seg = seg.lowerBound..<(seg.upperBound - min(tail, excess + slack)) }
                 }
+                kept.append(seg)
+            }
+            let film = runs(of: rows.map { $0 == .image || $0 == .gap })
+            for seg in restoreThinEnds(kept, film: film, minGap: minGap, slack: slack, pxPerMM: pxPerMM) {
                 result.append(frame(y0: Double(seg.lowerBound), y1: Double(seg.upperBound), x0: x0, x1: x1,
                                     strip: strip, base: base, partial: false, pxPerMM: pxPerMM, factor: factor,
                                     img: img, format: format))
+            }
+            // The film lies straight in the holder, so its edge sits at one place for every frame;
+            // the middle answer overrules a frame whose own side was too thin or too dark to tell.
+            if result.count >= 3 {
+                let lefts = result.map(\.rect.x).sorted(), rights = result.map { $0.rect.x + $0.rect.width }.sorted()
+                let left = lefts[lefts.count / 2], right = rights[(rights.count - 1) / 2]
+                result = result.map {
+                    FoundFrame(rect: Rect(x: left, y: $0.rect.y, width: right - left, height: $0.rect.height),
+                               strip: $0.strip, baseT: $0.baseT, partial: $0.partial)
+                }
             }
             return result
         }
@@ -212,6 +232,40 @@ public enum FrameFinder {
         return result.sorted { $0.rect.y < $1.rect.y }
     }
 
+    /// The thin end of an underexposed frame is as clear as bare film and gets counted into the gap.
+    /// One camera makes frames of one length at a steady spacing, so a frame that came out short is
+    /// stretched back to the full length, starting from the full frame next to it.
+    static func restoreThinEnds(_ found: [Range<Int>], film: [Range<Int>], minGap: Int, slack: Int,
+                                pxPerMM: Double) -> [Range<Int>] {
+        guard found.count > 1, let full = found.map(\.count).max() else { return found }
+        var segs = found
+        var settled = segs.map { $0.count >= full - slack }
+        func short(_ i: Int) -> Bool { !settled[i] && Double(segs[i].count) >= shortFrameShare * Double(full) }
+        guard segs.indices.contains(where: short) else { return found }
+        let gaps = zip(segs, segs.dropFirst()).map { $1.lowerBound - $0.upperBound }
+        let gap = gaps.filter { Double($0) <= maxGapMM * pxPerMM }.min() ?? Int((defaultGapMM * pxPerMM).rounded())
+        // A frame may grow over its own piece of film only, and not into its neighbours.
+        func limits(_ i: Int) -> Range<Int> {
+            let piece = film.first { $0.contains(segs[i].lowerBound) } ?? segs[i]
+            let lower = i > 0 ? max(piece.lowerBound, segs[i - 1].upperBound + minGap) : piece.lowerBound
+            let upper = i + 1 < segs.count ? min(piece.upperBound, segs[i + 1].lowerBound - minGap) : piece.upperBound
+            return min(lower, segs[i].lowerBound)..<max(upper, segs[i].upperBound)
+        }
+        for i in segs.indices.dropFirst() where short(i) && settled[i - 1] {
+            let room = limits(i)
+            let start = max(room.lowerBound, min(segs[i].lowerBound, max(segs[i].upperBound - full, segs[i - 1].upperBound + gap)))
+            segs[i] = start..<min(room.upperBound, max(segs[i].upperBound, start + full))
+            settled[i] = true
+        }
+        for i in segs.indices.dropLast().reversed() where short(i) && settled[i + 1] {
+            let room = limits(i)
+            let end = min(room.upperBound, max(segs[i].upperBound, min(segs[i].lowerBound + full, segs[i + 1].lowerBound - gap)))
+            segs[i] = max(room.lowerBound, min(segs[i].lowerBound, end - full))..<end
+            settled[i] = true
+        }
+        return segs
+    }
+
     private static func frame(y0: Double, y1: Double, x0: Int, x1: Int, strip: Int, base: Float, partial: Bool,
                               pxPerMM: Double, factor: Int, img: FloatImage, format: FilmFormat) -> FoundFrame {
         let side = sideTrimMM * pxPerMM, end = endTrimMM * pxPerMM
@@ -220,9 +274,11 @@ public enum FrameFinder {
         // so the sides are measured again from this frame's own rows.
         let rows = max(0, Int(y0))..<min(img.height, max(Int(y0) + 1, Int(y1)))
         var column = [Float](repeating: 0, count: rows.count)
+        var darkest = [Float](repeating: 0, count: x1 - x0)
         let medians = (x0..<x1).map { x -> Float in
             for (i, y) in rows.enumerated() { column[i] = img[x, y] }
             column.sort()
+            darkest[x - x0] = column[column.count / 20]
             return column[column.count / 2]
         }
         let widest = runs(of: medians.map { $0 > holderT }).max { $0.count < $1.count } ?? 0..<(x1 - x0)
@@ -231,8 +287,15 @@ public enum FrameFinder {
             // The film edge beside the picture is bare base (or open light past it) all the way along.
             let limit = Int(maxSideTrimMM * pxPerMM)
             let (l, r) = (left, right)
-            for i in 0..<limit where l + i < r - 2 && medians[l + i] > sideFloor * base { left = l + i + 1 }
-            for i in 0..<limit where r - 1 - i > left + 2 && medians[r - 1 - i] > sideFloor * base { right = r - 1 - i }
+            // The window edge shades the first columns; after them the bare edge is one unbroken band.
+            var seen = false
+            for i in 0..<limit where l + i < r - 2 {
+                if darkest[l + i] > sideFloor * base { left = l + i + 1; seen = true } else if seen { break }
+            }
+            seen = false
+            for i in 0..<limit where r - 1 - i > left + 2 {
+                if darkest[r - 1 - i] > sideFloor * base { right = r - 1 - i; seen = true } else if seen { break }
+            }
         }
         let (x0, x1) = (x0 + left, x0 + right)
         let fx0 = Int(((Double(x0) + side) * f).rounded()), fx1 = Int(((Double(x1) - side) * f).rounded())
