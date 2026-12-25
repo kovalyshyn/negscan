@@ -500,6 +500,24 @@ final class RealScanTests: XCTestCase {
         XCTAssertEqual(second.frames.map(\.number), Array(1...7))
         let tifs = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".tif") }
         XCTAssertEqual(tifs.count, 7)
+
+        // --frames: only the chosen frames are rewritten, the rest keep their files and records.
+        opts.frames = [2, 5]
+        opts.format = .jpeg
+        let third = try Pipeline.convert(opts)
+        XCTAssertEqual(third.frames.map(\.number), Array(1...7))
+        XCTAssertEqual(third.frames.map(\.file).filter { $0.hasSuffix(".jpg") }, ["roll_02.jpg", "roll_05.jpg"])
+        XCTAssertEqual(third.frames[0], second.frames[0])
+        let jpgs = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".jpg") }
+        XCTAssertEqual(jpgs.sorted(), ["roll_02.jpg", "roll_05.jpg"])
+        let sheet = try String(contentsOf: dir.appendingPathComponent("contact-holder-01.html"), encoding: .utf8)
+        XCTAssertTrue(sheet.contains("thumbs/roll_01.jpg") && sheet.contains("roll_05.jpg"))
+
+        opts.frames = [3, 9]
+        XCTAssertThrowsError(try Pipeline.convert(opts)) {
+            guard case PipelineError.noSuchFrames(let asked, _) = $0 else { return XCTFail("\($0)") }
+            XCTAssertEqual(asked, [9])
+        }
     }
 
     func testJPEGFrameIsEightBitAndKeepsShootingData() throws {

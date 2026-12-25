@@ -25,8 +25,10 @@ negscan — сканування і конвертація негативів н
       переробити ці кадри через convert потім буде неможливо.
 
   negscan convert СИРИЙ.tiff [--roll НАЗВА] [--out ПАПКА] [--film …] [--sharpen …] [--tone …]
-                  [--format …] [--start N] [--ice]
+                  [--format …] [--start N] [--frames 1,3] [--ice]
       Конвертує вже збережений сирий скан рамки ще раз, без сканера.
+      --frames 1,3 (або 2-4) переробляє лише кадри з цими номерами (як у назвах файлів);
+      решта кадрів рамки лишається як є.
       --ice прибирає пил, якщо поруч лежить інфрачервоний прохід (holder-NN-ir.tiff).
 
   negscan info
@@ -58,7 +60,7 @@ struct Arguments {
 
     static let valueOptions: Set<String> = ["--roll", "--out", "--res", "--sharpen", "--start", "--film", "--area",
                                             "--date", "--iso", "--make", "--model", "--focal", "--fnumber",
-                                            "--exposure", "--camera", "--lens", "--tone", "--format"]
+                                            "--exposure", "--camera", "--lens", "--tone", "--format", "--frames"]
     static let flagOptions: Set<String> = ["--raw-only", "--ice", "--no-keep-raw"]
 
     init(_ args: [String]) {
@@ -105,6 +107,21 @@ struct Arguments {
         guard let s = values["--start"] else { return nil }
         guard let n = Int(s), n >= 0 else { die("--start має бути цілим числом") }
         return n
+    }
+
+    /// Frame numbers as in the file names: "1,3" or "2-4".
+    var frames: Set<Int>? {
+        guard let s = values["--frames"] else { return nil }
+        var out = Set<Int>()
+        for part in s.split(separator: ",") {
+            let ends = part.split(separator: "-").map { Int($0.trimmingCharacters(in: .whitespaces)) }
+            guard (1...2).contains(ends.count), let a = ends[0], let b = ends[ends.count - 1], a >= 0, a <= b, b - a < 1000 else {
+                die("--frames: номери кадрів через кому, наприклад 1,3 або 2-4")
+            }
+            out.formUnion(a...b)
+        }
+        guard !out.isEmpty else { die("--frames: номери кадрів через кому, наприклад 1,3 або 2-4") }
+        return out
     }
 
     var film: String? { values["--film"] }
@@ -173,9 +190,10 @@ func runConvert(raw: URL, rollDir: URL, roll: String, args: Arguments) -> Int {
     }
     do {
         let m = try Pipeline.convert(ConvertOptions(rawURL: raw, rollDir: rollDir, roll: roll, film: args.film, format: args.format,
-                                                    sharpen: args.sharpen, tone: args.tone, start: args.start,
+                                                    sharpen: args.sharpen, tone: args.tone, start: args.start, frames: args.frames,
                                                     metadata: args.metadata, infraredURL: infrared, log: say))
-        say(String(format: "готово: %d кадрів у %@ (обробка %.0f с)", m.frames.count, rollDir.path,
+        let done = args.frames.map { wanted in m.frames.filter { wanted.contains($0.number) }.count } ?? m.frames.count
+        say(String(format: "готово: %d кадрів у %@ (обробка %.0f с)", done, rollDir.path,
                    Date().timeIntervalSince(t0)))
         return m.frames.count
     } catch {
@@ -218,6 +236,7 @@ case "scan":
     guard let roll = args.values["--roll"], !roll.isEmpty, !roll.contains("/") else {
         die("вкажіть --roll НАЗВА (без «/»)\n\n" + usage)
     }
+    guard args.values["--frames"] == nil else { die("--frames працює лише з convert: scan завжди розкладає всю рамку") }
     let color = args.film?.hasPrefix("color") ?? false
     if let f = args.film, FilmFormat.named(f) == nil { die("\(PipelineError.unsupportedFilm(f))") }
     guard !(args.flags.contains("--raw-only") && args.flags.contains("--no-keep-raw")) else {

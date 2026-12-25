@@ -21,6 +21,9 @@ public struct ConvertOptions {
     public var sharpen: SharpenLevel
     public var tone: ToneMode
     public var start: Int?
+    /// Frame numbers (as in the file names) to convert; nil converts the whole holder.
+    /// Frames left out keep their files and their record from the previous run.
+    public var frames: Set<Int>?
     /// Shooting data to embed; fields left nil are taken from the previous run of the same raw.
     public var metadata: FrameMetadata
     /// Infrared pass of the same holder; when given, dust and scratches are removed (colour film only).
@@ -29,7 +32,7 @@ public struct ConvertOptions {
 
     public init(rawURL: URL, rollDir: URL, roll: String, film: String? = nil, format: OutputFormat = .tiff,
                 sharpen: SharpenLevel = .medium, tone: ToneMode = .flat,
-                start: Int? = nil, metadata: FrameMetadata = FrameMetadata(), infraredURL: URL? = nil, log: @escaping (String) -> Void = { _ in }) {
+                start: Int? = nil, frames: Set<Int>? = nil, metadata: FrameMetadata = FrameMetadata(), infraredURL: URL? = nil, log: @escaping (String) -> Void = { _ in }) {
         self.rawURL = rawURL
         self.rollDir = rollDir
         self.roll = roll
@@ -38,6 +41,7 @@ public struct ConvertOptions {
         self.sharpen = sharpen
         self.tone = tone
         self.start = start
+        self.frames = frames
         self.metadata = metadata
         self.infraredURL = infraredURL
         self.log = log
@@ -48,6 +52,7 @@ public enum PipelineError: Error, CustomStringConvertible {
     case unsupportedFilm(String)
     case wrongScan(film: String, color: Bool)
     case infraredNeedsColour
+    case noSuchFrames(asked: [Int], present: [Int])
 
     public var description: String {
         switch self {
@@ -55,6 +60,9 @@ public enum PipelineError: Error, CustomStringConvertible {
             return "невідомий тип плівки «\(f)»; є bw135, bw120, color135, color120"
         case .infraredNeedsColour:
             return "--ice працює лише з кольоровою плівкою: срібло ч/б плівки не пропускає інфрачервоне світло"
+        case .noSuchFrames(let asked, let present):
+            let list = { (n: [Int]) in n.map(String.init).joined(separator: ", ") }
+            return "--frames: у цій рамці немає кадрів \(list(asked)); є \(present.isEmpty ? "жодного" : list(present))"
         case .wrongScan(let film, let color):
             return color ? "це кольоровий скан, а вказано --film \(film); потрібен color135 або color120"
                          : "це сірий скан, а вказано --film \(film); кольорову плівку треба сканувати з --film \(film)"
@@ -107,6 +115,11 @@ public enum Pipeline {
             return manifest
         }
         o.log("знайдено кадрів: \(found.count)")
+        if let wanted = o.frames {
+            let present = Array(first..<first + found.count)
+            let missing = wanted.subtracting(present).sorted()
+            guard missing.isEmpty else { throw PipelineError.noSuchFrames(asked: missing, present: present) }
+        }
 
         let thumbDir = o.rollDir.appendingPathComponent("thumbs")
         try fm.createDirectory(at: thumbDir, withIntermediateDirectories: true)
@@ -132,6 +145,14 @@ public enum Pipeline {
 
         for (i, frame) in found.enumerated() {
             let number = first + i
+            if let wanted = o.frames, !wanted.contains(number) {
+                // Left as the previous run made it, so the manifest and the contact sheet stay complete.
+                if let old = previous?.frames.first(where: { $0.number == number }) {
+                    manifest.frames.append(old)
+                    thumbs[old.file] = "thumbs/" + (old.file as NSString).deletingPathExtension + ".jpg"
+                }
+                continue
+            }
             let name = Numbering.fileName(roll: o.roll, number: number, ext: o.format.ext)
             let padded = frame.rect.padded(sharpenPad, within: rawWidth, rawHeight)
             let inner = Rect(x: frame.rect.x - padded.x, y: frame.rect.y - padded.y,
