@@ -112,6 +112,10 @@ negscan convert ~/Pictures/scan/261207-Dynax7-Bergger/raw/holder-01.tiff --sharp
 This redoes the frames of one holder from its raw scan, without the scanner. Frame numbers and
 EXIF data are kept. It needs the raw file, so it is not available after `--no-keep-raw`.
 
+`--frames 1,3` (or `2-4`) redoes only the frames with these numbers, as in the file names, and
+leaves the other frames of the holder as they are, for example to get a 16-bit TIFF of two
+frames from a roll scanned as JPEG.
+
 ### Shooting data (EXIF)
 
 Both `scan` and `convert` accept:
